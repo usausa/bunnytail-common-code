@@ -287,6 +287,64 @@ public class GeneratedCodeTests
         Assert.Equal("Masked { Secret = a\nb }", result);
     }
 
+    [Fact]
+    public void ToStringOfCyclicReferenceThrowsInsufficientExecutionStack()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public partial class Node
+            {
+                public Node? Next { get; set; }
+            }
+
+            [GenerateToString]
+            public partial struct Bag
+            {
+                public List<object> Items { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var node = new Node();
+                    node.Next = node;
+                    var items = new List<object>();
+                    var bag = new Bag { Items = items };
+                    items.Add(bag);
+                    return Format(node) + "/" + Format(bag);
+                }
+
+                private static string Format(object value)
+                {
+                    try
+                    {
+                        return value.ToString()!;
+                    }
+                    catch (InsufficientExecutionStackException)
+                    {
+                        return "stopped";
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("stopped/stopped", result);
+    }
+
     // ------------------------------------------------------------
     // DeepClone
     // ------------------------------------------------------------

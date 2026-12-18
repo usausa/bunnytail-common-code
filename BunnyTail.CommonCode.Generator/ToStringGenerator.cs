@@ -610,6 +610,10 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
         builder
             .Indent()
+            .Append("global::System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();")
+            .NewLine();
+        builder
+            .Indent()
             .Append("var handler = new global::System.Runtime.CompilerServices.DefaultInterpolatedStringHandler(0, 0, default, stackalloc char[256]);")
             .NewLine();
 
