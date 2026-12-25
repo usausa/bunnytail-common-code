@@ -52,6 +52,10 @@ internal static class GeneratorTestHelper
         where TGenerator : IIncrementalGenerator, new()
         => Runner<TGenerator>().WithAllowUnsafe().Run(source);
 
+    public static GeneratorTestResult RunWithUnsafeLibrary<TGenerator>(string librarySource, string source)
+        where TGenerator : IIncrementalGenerator, new()
+        => Runner<TGenerator>().WithReference(CreateUnsafeLibrary(librarySource)).Run(source);
+
     public static GeneratorTestResult RunWithOtherGenerator<TGenerator>(string otherSource, string source)
         where TGenerator : IIncrementalGenerator, new()
         => Runner<TGenerator>().WithGeneratedSource(otherSource).Run(source);
@@ -79,8 +83,20 @@ internal static class GeneratorTestHelper
     public static IReadOnlyList<string> GetProblemIdsWithLanguageVersion(LanguageVersion version, string source) =>
         [.. AllRunner().WithLanguageVersion(version).GetProblems(source).Select(static x => x.Id)];
 
+    public static IReadOnlyList<Diagnostic> GetProblemsWithUnsafeLibrary(string librarySource, string source) =>
+        AllRunner().WithReference(CreateUnsafeLibrary(librarySource)).GetProblems(source);
+
+    private static CompilationReference CreateUnsafeLibrary(string source)
+    {
+        var (_, library) = AllRunner().WithAssemblyName("Library").WithAllowUnsafe().CreateDriver(source);
+        return library.ToMetadataReference();
+    }
+
     public static string GetAllGeneratedSource(string source) =>
         AllRunner().Run(source).AllGeneratedText;
+
+    public static string GetAllGeneratedSourceWithUnsafe(string source) =>
+        AllRunner().WithAllowUnsafe().VerifyCompiles().Run(source).AllGeneratedText;
 
     // Compiles the source with all generators and returns the result of Test.Program.Run()
     public static string Execute(string source) =>
@@ -88,6 +104,9 @@ internal static class GeneratorTestHelper
 
     public static string ExecuteWithOption(string name, string value, string source) =>
         Invoke(AllRunner().WithGlobalOption($"build_property.{name}", value).Run(source).LoadAssembly());
+
+    public static string ExecuteWithUnsafe(string source) =>
+        Invoke(AllRunner().WithAllowUnsafe().Run(source).LoadAssembly());
 
     public static string ExecuteWithLanguageVersion(LanguageVersion version, string source) =>
         Invoke(AllRunner().WithLanguageVersion(version).Run(source).LoadAssembly());

@@ -12,7 +12,7 @@
 |---|---|---|---|
 | BTCC0101 | ❌ Error | `[GenerateToString]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
 | BTCC0102 | ❌ Error | A base type seals `ToString()`, so it cannot be generated | Remove `[GenerateToString]`, or unseal `ToString()` in the base type |
-| BTCC0103 | ❌ Error | A member of a ref struct type other than `Span<char>` / `ReadOnlySpan<char>` cannot be written | Mark the member with `[IgnoreToString]` |
+| BTCC0103 | ❌ Error | A member of a pointer type, or of a ref struct type other than `Span<char>` / `ReadOnlySpan<char>`, cannot be written | Mark the member with `[IgnoreToString]` |
 | BTCC0104 | ⚠️ Warning | A `CommonCodeGeneratorToString*` MSBuild property has a value that cannot be read, so its default is used | Set one of the values listed in the README |
 | BTCC0105 | ⚠️ Warning | `[ToStringFormat]` has no effect because the member is excluded by `[IgnoreToString]` | Remove `[ToStringFormat]`, or remove `[IgnoreToString]` |
 | BTCC0106 | ⚠️ Warning | `MaskChar` has no effect because `MaskPattern` takes precedence | Remove `MaskChar`, or remove `MaskPattern` |
@@ -23,7 +23,7 @@
 | ID | Severity | Description | How to fix |
 |---|---|---|---|
 | BTCC0201 | ❌ Error | `[GenerateEquality]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
-| BTCC0202 | ❌ Error | A property of a ref struct type cannot be compared | Mark the property with `[IgnoreEquality]` |
+| BTCC0202 | ❌ Error | A property of a ref struct or pointer type, or of an array of pointers when `DeepCollectionEquality` is set, cannot be compared | Mark the property with `[IgnoreEquality]` |
 | BTCC0203 | ❌ Error | Type has no public property to compare | Add a public property, or remove `[GenerateEquality]` |
 | BTCC0204 | ⚠️ Warning | `Equals(TBase)` of a base type is not virtual or is sealed, so it cannot be overridden (values compared as the base type ignore the properties of the derived type) | Make `Equals(TBase)` of the base type `virtual`, or rebuild a generated base type with the current version |
 
@@ -51,5 +51,5 @@
 | ID | Severity | Description | How to fix |
 |---|---|---|---|
 | BTCC0501 | ❌ Error | `[GenerateCompareTo]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
-| BTCC0502 | ❌ Error | Key type is a struct, a sealed class or an array that implements neither `IComparable<T>` nor `IComparable`, or a ref struct, so `Comparer<T>.Default` cannot compare it (it throws at run time) | Implement `IComparable<T>` on the key type, or use another key |
+| BTCC0502 | ❌ Error | Key type is a struct, a sealed class or an array that implements neither `IComparable<T>` nor `IComparable`, or a ref struct or pointer, so `Comparer<T>.Default` cannot compare it (it throws at run time) | Implement `IComparable<T>` on the key type, or use another key |
 | BTCC0503 | ❌ Error | Type has no property marked with `[CompareKey]` | Mark at least one property with `[CompareKey]` |

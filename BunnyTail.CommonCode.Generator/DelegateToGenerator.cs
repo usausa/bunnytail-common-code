@@ -75,6 +75,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         var diagnostics = new List<DiagnosticInfo>();
         var handled = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var generated = new List<ISymbol>();
+        var allowsUnsafe = PointerTypes.AllowsUnsafe(compilation);
         var hasDelegate = false;
 
         foreach (var member in symbol.GetMembers())
@@ -126,6 +127,8 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             {
                 var interfaceName = iface.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable);
                 var implementsInterface = symbol.AllInterfaces.Contains(iface, SymbolEqualityComparer.Default);
+                var isInterfaceUnsafe = PointerTypes.NeedsUnsafe(iface, compilation);
+                var isReceiverUnsafe = isInterfaceUnsafe || PointerTypes.NeedsUnsafe(memberType, compilation);
                 foreach (var interfaceMember in iface.GetMembers())
                 {
                     if (!IsDelegatable(interfaceMember) || !handled.Add(interfaceMember) || IsImplemented(symbol, interfaceMember, compilation))
@@ -153,11 +156,14 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                     var receiver = (explicitInterface is not null) || NeedsInterfaceCast(memberType, interfaceMember)
                         ? "((" + interfaceName + ")" + target + ")"
                         : target;
+                    var isSignatureUnsafe = ((explicitInterface is not null) && isInterfaceUnsafe) || (allowsUnsafe && ContainsPointer(interfaceMember));
+                    var isUnsafe = isSignatureUnsafe || isReceiverUnsafe;
+                    var modifier = (explicitInterface is null ? "public " : string.Empty) + (isSignatureUnsafe ? "unsafe " : string.Empty);
                     var lines = interfaceMember switch
                     {
-                        IMethodSymbol method => RenderMethod(method, explicitInterface, receiver),
-                        IPropertySymbol property => RenderProperty(property, explicitInterface, receiver, implementsInterface),
-                        IEventSymbol @event => RenderEvent(@event, explicitInterface, receiver),
+                        IMethodSymbol method => RenderMethod(method, modifier, explicitInterface, receiver, isUnsafe),
+                        IPropertySymbol property => RenderProperty(property, modifier, explicitInterface, receiver, implementsInterface, isUnsafe),
+                        IEventSymbol @event => RenderEvent(@event, modifier, explicitInterface, receiver, isUnsafe),
                         _ => null
                     };
                     if (lines is null)
@@ -235,7 +241,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         !member.IsStatic &&
         (member.DeclaredAccessibility == Accessibility.Public) &&
         (member.IsAbstract || member.IsVirtual) &&
-        member is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol;
+        (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol);
 
     private static bool IsImplemented(INamedTypeSymbol type, ISymbol interfaceMember, Compilation compilation)
     {
@@ -338,22 +344,27 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         };
     }
 
+    private static bool ContainsPointer(ISymbol interfaceMember) =>
+        interfaceMember switch
+        {
+            IMethodSymbol method => PointerTypes.ContainsPointer(method.ReturnType) ||
+                                    method.Parameters.Any(static x => PointerTypes.ContainsPointer(x.Type)) ||
+                                    method.TypeParameters.Any(static x => x.ConstraintTypes.Any(PointerTypes.ContainsPointer)),
+            IPropertySymbol property => PointerTypes.ContainsPointer(property.Type) || property.Parameters.Any(static x => PointerTypes.ContainsPointer(x.Type)),
+            IEventSymbol @event => PointerTypes.ContainsPointer(@event.Type),
+            _ => false
+        };
+
     // ------------------------------------------------------------
     // Member
     // ------------------------------------------------------------
 
-    private static List<string> RenderMethod(IMethodSymbol method, string? explicitInterface, string receiver)
+    private static List<string> RenderMethod(IMethodSymbol method, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
     {
         var lines = new List<string>();
         lines.AddRange(RenderAttributes(method.GetReturnTypeAttributes(), "return: "));
 
-        var header = new StringBuilder();
-        if (explicitInterface is null)
-        {
-            header.Append("public ");
-        }
-
-        header
+        var header = new StringBuilder(modifier)
             .Append(RenderRefKind(method.RefKind))
             .Append(method.ReturnType.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))
             .Append(' ');
@@ -377,16 +388,17 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
 
         var call = receiver + "." + CSharpIdentifier.Escape(method.Name) + RenderTypeParameters(method) +
                    "(" + String.Join(", ", method.Parameters.Select(RenderArgument)) + ")";
+        var statement = (method.ReturnsVoid ? string.Empty : method.RefKind == RefKind.None ? "return " : "return ref ") + call + ";";
         lines.Add("{");
-        lines.Add("    " + (method.ReturnsVoid ? string.Empty : method.RefKind == RefKind.None ? "return " : "return ref ") + call + ";");
+        lines.Add("    " + (isUnsafe ? "unsafe { " + statement + " }" : statement));
         lines.Add("}");
         return lines;
     }
 
-    private static List<string>? RenderProperty(IPropertySymbol property, string? explicitInterface, string receiver, bool implementsInterface)
+    private static List<string>? RenderProperty(IPropertySymbol property, string modifier, string? explicitInterface, string receiver, bool implementsInterface, bool isUnsafe)
     {
         var initOnly = property.SetMethod is { IsInitOnly: true };
-        if ((initOnly && implementsInterface) || (property.GetMethod is null && initOnly))
+        if ((initOnly && implementsInterface) || ((property.GetMethod is null) && initOnly))
         {
             return null;
         }
@@ -394,13 +406,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         var lines = new List<string>();
         lines.AddRange(RenderAttributes(property.GetAttributes(), string.Empty));
 
-        var header = new StringBuilder();
-        if (explicitInterface is null)
-        {
-            header.Append("public ");
-        }
-
-        header
+        var header = new StringBuilder(modifier)
             .Append(RenderRefKind(property.RefKind))
             .Append(property.Type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))
             .Append(' ');
@@ -425,27 +431,21 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         lines.Add("{");
         if (property.GetMethod is not null)
         {
-            lines.Add("    get => " + (property.RefKind == RefKind.None ? string.Empty : "ref ") + access + ";");
+            lines.Add(RenderAccessor("get", "return ", (property.RefKind == RefKind.None ? string.Empty : "ref ") + access, isUnsafe));
         }
 
         if ((property.SetMethod is not null) && !initOnly)
         {
-            lines.Add("    set => " + access + " = value;");
+            lines.Add(RenderAccessor("set", string.Empty, access + " = value", isUnsafe));
         }
 
         lines.Add("}");
         return lines;
     }
 
-    private static List<string> RenderEvent(IEventSymbol @event, string? explicitInterface, string receiver)
+    private static List<string> RenderEvent(IEventSymbol @event, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
     {
-        var header = new StringBuilder();
-        if (explicitInterface is null)
-        {
-            header.Append("public ");
-        }
-
-        header
+        var header = new StringBuilder(modifier)
             .Append("event ")
             .Append(@event.Type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))
             .Append(' ');
@@ -461,11 +461,14 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         [
             header.ToString(),
             "{",
-            "    add => " + access + " += value;",
-            "    remove => " + access + " -= value;",
+            RenderAccessor("add", string.Empty, access + " += value", isUnsafe),
+            RenderAccessor("remove", string.Empty, access + " -= value", isUnsafe),
             "}"
         ];
     }
+
+    private static string RenderAccessor(string keyword, string statement, string expression, bool isUnsafe) =>
+        "    " + keyword + (isUnsafe ? " { unsafe { " + statement + expression + "; } }" : " => " + expression + ";");
 
     private static string RenderRefKind(RefKind refKind) =>
         refKind switch

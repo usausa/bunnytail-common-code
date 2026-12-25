@@ -62,6 +62,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         var compilation = context.SemanticModel.Compilation;
         var keys = new List<(int Order, string Name, string TypeName)>();
         var diagnostics = new List<DiagnosticInfo>();
+        var isUnsafe = false;
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var member in MemberCollector.GetInstanceMembers(symbol))
         {
@@ -100,6 +101,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
 
             var order = GetIntArg(keyAttr, "Order") ?? 0;
             keys.Add((order, member.Name, type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)));
+            isUnsafe = isUnsafe || PointerTypes.NeedsUnsafe(type, compilation);
         }
 
         if (keys.Count == 0)
@@ -120,6 +122,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 symbol.IsRefLikeType,
                 generateOperators,
                 new EquatableArray<KeyModel>(keys.OrderBy(static k => k.Order).Select(static k => new KeyModel(k.Name, k.TypeName))),
+                isUnsafe,
                 HintNameBuilder.BuildFromType(symbol, "CompareTo"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
@@ -127,7 +130,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
 
     private static bool IsComparable(ITypeSymbol type, Compilation compilation)
     {
-        if (type.IsRefLikeType || (type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer))
+        if (type.IsRefLikeType)
         {
             return false;
         }
@@ -257,7 +260,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
             .Append(type.ClassName)
             .Append(type.IsValueType ? " other)" : "? other)")
             .NewLine();
-        builder.BeginScope();
+        PointerTypes.BeginBody(builder, type.IsUnsafe);
 
         if (!type.IsValueType)
         {
@@ -287,7 +290,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         }
 
         builder.Indent().Append("return 0;").NewLine();
-        builder.EndScope();
+        PointerTypes.EndBody(builder, type.IsUnsafe);
 
         // Operators
         if (type.GenerateOperators)
@@ -345,6 +348,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         bool IsRefLike,
         bool GenerateOperators,
         EquatableArray<KeyModel> Keys,
+        bool IsUnsafe,
         string HintName,
         string DisplayName) : IGeneratedType;
 }

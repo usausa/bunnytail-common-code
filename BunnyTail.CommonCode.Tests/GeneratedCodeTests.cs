@@ -5718,6 +5718,102 @@ public class GeneratedCodeTests
     }
 
     [Fact]
+    public void DelegateToForwardsRefPropertyAndOmitsInitAccessor()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ISlot
+            {
+                ref int Value { get; }
+
+                string Name { get; init; }
+
+                int Code { init; }
+
+                int Step { set; }
+            }
+
+            public sealed class Slot : ISlot
+            {
+                private int value;
+
+                public ref int Value => ref value;
+
+                public string Name { get; init; } = "a";
+
+                public int Code { init => this.value = value; }
+
+                public int Step { set => this.value += value; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade
+            {
+                [DelegateTo]
+                private readonly ISlot slot = new Slot { Code = 1 };
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    var value = facade.Value;
+                    facade.Value = 2;
+                    facade.Step = 3;
+                    return $"{value} {facade.Value} {facade.Name} {typeof(Facade).GetProperty("Name")!.CanWrite} {typeof(Facade).GetProperty("Code") is null}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("1 5 a False True", result);
+    }
+
+    [Fact]
+    public void DelegateToLeavesInitPropertyOfImplementedInterfaceToType()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ISlot
+            {
+                int Id { get; }
+
+                string Name { get; init; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : ISlot
+            {
+                [DelegateTo]
+                private readonly ISlot slot;
+
+                public Facade(ISlot slot) => this.slot = slot;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<DelegateToGenerator>(source);
+
+        // Assert
+        Assert.Equal(["CS0535"], result.CompilationErrors.Select(static x => x.Id));
+        Assert.DoesNotContain("Name", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DelegateToCallsExplicitAndDefaultImplementationThroughInterface()
     {
         // Arrange
@@ -6878,6 +6974,706 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("-1 True False", result);
+    }
+
+    // ------------------------------------------------------------
+    // Pointer
+    // ------------------------------------------------------------
+
+    [Fact]
+    public void DeepCloneCopiesPointers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Base<T>
+            {
+                private T? hidden;
+
+                public T? Hidden => hidden;
+
+                public T? Inherited { get; set; }
+
+                public void Fill(T value) => hidden = value;
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial class Data : Base<int*[]>, IDeepCloneable<Data>
+            {
+                private readonly int*[] values;
+
+                public readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int> Function;
+
+                public int* Field;
+
+                public int*[]? ArrayField;
+
+                public int Count;
+
+                public Data()
+                    : this(null, null)
+                {
+                }
+
+                public Data(int* value, delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int> function)
+                {
+                    values = new int*[] { value };
+                    Function = function;
+                    ReadOnly = value;
+                    Restricted = value;
+                }
+
+                public int*[] Values => values;
+
+                public int* ReadOnly { get; }
+
+                public int* Restricted { get; private set; }
+
+                public required int* Needed { get; init; }
+
+                public delegate*<void> Settable { get; set; }
+
+                public List<int*[]>? List { get; set; }
+
+                public List<int*[]> Items { get; } = [];
+
+                [ShallowClone]
+                public int*[]? Shared { get; set; }
+
+                [IgnoreClone]
+                public int* Skipped { get; set; }
+            }
+
+            public static unsafe class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data((int*)1, (delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int>)2)
+                    {
+                        Field = (int*)3,
+                        ArrayField = new int*[] { (int*)4 },
+                        Needed = (int*)5,
+                        Settable = (delegate*<void>)6,
+                        List = [new int*[] { (int*)7 }],
+                        Shared = new int*[] { (int*)8 },
+                        Skipped = (int*)9,
+                        Inherited = new int*[] { (int*)10 },
+                        Count = 13
+                    };
+                    data.Items.Add(new int*[] { (int*)11 });
+                    data.Fill(new int*[] { (int*)12 });
+
+                    var clone = data.DeepClone();
+                    data.Values[0] = null;
+                    data.ArrayField[0] = null;
+                    data.Inherited[0] = null;
+                    data.Hidden![0] = null;
+                    data.List.Clear();
+                    data.Items.Clear();
+                    return $"{(nint)clone.Values[0]} {(nint)clone.ReadOnly} {(nint)clone.Restricted} {(nint)clone.Function} {(nint)clone.Field} {(nint)clone.ArrayField![0]} " +
+                           $"{(nint)clone.Needed} {(nint)clone.Settable} {(nint)clone.List![0][0]} {ReferenceEquals(clone.Shared, data.Shared)} {(nint)clone.Skipped} " +
+                           $"{(nint)clone.Inherited![0]} {(nint)clone.Items[0][0]} {(nint)clone.Hidden![0]} {clone.Count}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("1 1 1 2 3 4 5 6 7 True 0 10 11 12 13", result);
+    }
+
+    [Fact]
+    public void DeepCloneCopiesNonPublicPointersOfGenericBase()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public unsafe class Buffer<T>
+            {
+                private int* pointer;
+
+                private int*[]? array;
+
+                public int* Pointer => pointer;
+
+                public int*[]? Array => array;
+
+                public void Fill()
+                {
+                    pointer = (int*)1;
+                    array = new int*[] { (int*)2 };
+                }
+            }
+
+            public class Counter<T>
+            {
+                private int count;
+
+                public int Count => count;
+
+                public void Fill() => count = 3;
+            }
+
+            [GenerateDeepClone]
+            public partial class BufferData : Buffer<string>, IDeepCloneable<BufferData>
+            {
+                public int Id { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial class CounterData : Counter<int*[]>, IDeepCloneable<CounterData>
+            {
+            }
+
+            public static unsafe class Program
+            {
+                public static string Run()
+                {
+                    var buffer = new BufferData { Id = 4 };
+                    buffer.Fill();
+                    var bufferClone = buffer.DeepClone();
+                    buffer.Array![0] = null;
+
+                    var counter = new CounterData();
+                    counter.Fill();
+                    return $"{(nint)bufferClone.Pointer} {(nint)bufferClone.Array![0]} {bufferClone.Id} {counter.DeepClone().Count}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("1 2 4 3", result);
+    }
+
+    [Fact]
+    public void DeepCloneOfStructAndRecordResetsIgnoredPointersAndHandlers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public unsafe partial struct DataStruct : IDeepCloneable<DataStruct>
+            {
+                [IgnoreClone]
+                public int* Ignored;
+
+                public int* Pointer;
+
+                public int*[]? Array { get; set; }
+
+                public event Action<int*[]>? Changed;
+
+                public readonly bool HasHandler => Changed is not null;
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial record DataRecord : IDeepCloneable<DataRecord>
+            {
+                public int*[]? Array { get; set; }
+
+                public event Action<int*[]>? Changed;
+
+                public bool HasHandler => Changed is not null;
+            }
+
+            public static unsafe class Program
+            {
+                public static string Run()
+                {
+                    var value = new DataStruct { Ignored = (int*)1, Pointer = (int*)2, Array = new int*[] { (int*)3 } };
+                    value.Changed += static _ => { };
+                    var valueClone = value.DeepClone();
+                    value.Array[0] = null;
+
+                    var record = new DataRecord { Array = new int*[] { (int*)4 } };
+                    record.Changed += static _ => { };
+                    var recordClone = record.DeepClone();
+                    record.Array[0] = null;
+                    return $"{(nint)valueClone.Ignored} {(nint)valueClone.Pointer} {(nint)valueClone.Array![0]} {value.HasHandler} {valueClone.HasHandler} " +
+                           $"{(nint)recordClone.Array![0]} {record.HasHandler} {recordClone.HasHandler}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("0 2 3 True False 4 True False", result);
+    }
+
+    [Fact]
+    public void EqualityComparesTypesContainingPointers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateEquality]
+            public partial class Base<T>
+            {
+                public T? Value { get; set; }
+            }
+
+            [GenerateEquality]
+            public unsafe partial class Data : Base<int*[]>
+            {
+                public int*[]? Array { get; set; }
+
+                [IgnoreEquality]
+                public int* Ignored { get; set; }
+
+                public int Id { get; set; }
+            }
+
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public unsafe partial class DeepData
+            {
+                public List<int*[]>? List { get; set; }
+
+                public Dictionary<int, int*[]>? Map { get; set; }
+
+                public int*[][]? Arrays { get; set; }
+            }
+
+            public static unsafe class Program
+            {
+                public static string Run()
+                {
+                    var first = new int*[] { (int*)1 };
+                    var second = new int*[] { (int*)1 };
+                    Base<int*[]> data = new Data { Value = first, Array = first, Ignored = (int*)1, Id = 1 };
+                    var deep = new DeepData { List = [first], Map = new() { [1] = first }, Arrays = new[] { first } };
+                    return $"{data.Equals(new Data { Value = first, Array = first, Id = 1 })} {data.Equals(new Data { Value = first, Array = second, Id = 1 })} " +
+                           $"{data.Equals(new Data { Value = first, Array = first })} {data.GetHashCode() == new Data { Value = first, Array = first, Id = 1 }.GetHashCode()} " +
+                           $"{deep.Equals(new DeepData { List = [first], Map = new() { [1] = first }, Arrays = new[] { first } })} " +
+                           $"{deep.Equals(new DeepData { List = [first], Map = new() { [1] = first }, Arrays = new[] { second } })}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("True False False True True False", result);
+    }
+
+    [Fact]
+    public void ToStringWritesTypeNameOfPointerArray()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public unsafe partial class Data
+            {
+                public int*[]? Array { get; set; }
+
+                public List<int*[]>? List { get; set; }
+
+                public int*[][]? Arrays { get; set; }
+
+                public int*[]? Empty { get; set; }
+
+                [IgnoreToString]
+                public int* Ignored { get; set; }
+            }
+
+            public static unsafe class Program
+            {
+                public static string Run() => new Data { Array = new int*[1], List = [new int*[2]], Arrays = new[] { new int*[3] } }.ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("Data { Array = System.Int32*[], List = [System.Int32*[]], Arrays = [System.Int32*[]], Empty = null }", result);
+    }
+
+    [Fact]
+    public void ToStringWritesFixedMaskOfAnyType()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public unsafe ref partial struct Data
+            {
+                [ToStringFormat(MaskPattern = "***")]
+                public int* Pointer { get; set; }
+
+                [ToStringFormat(MaskPattern = "(function)", MaxLength = 5)]
+                public delegate*<void> Function { get; set; }
+
+                [ToStringFormat(MaskPattern = "[a#b]")]
+                public Span<int> Values { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run() => default(Data).ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("Data { Pointer = ***, Function = (func, Values = [a#b] }", result);
+    }
+
+    [Fact]
+    public void CompareToComparesKeyContainingPointers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public sealed class Key<T> : IComparable<Key<T>>
+            {
+                public int Order { get; init; }
+
+                public int CompareTo(Key<T>? other) => Order.CompareTo(other?.Order);
+            }
+
+            [GenerateCompareTo]
+            public unsafe partial class Data
+            {
+                [CompareKey]
+                public Key<int*[]>? Key { get; set; }
+
+                [CompareKey(Order = 1)]
+                public int Id { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data { Key = new() { Order = 1 } };
+                    return $"{data.CompareTo(new Data { Key = new() { Order = 2 } })} {data.CompareTo(new Data { Key = new() { Order = 1 } })} " +
+                           $"{data.CompareTo(new Data { Key = new() { Order = 1 }, Id = 1 })} {data.CompareTo(new Data())}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("-1 0 -1 1", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsPointers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public unsafe interface IBuffer
+            {
+                event Action<int*[]>? Changed;
+
+                int* Current { get; set; }
+
+                ref int* First { get; }
+
+                int this[int* index] { get; }
+
+                int Count { get; }
+
+                int* Next(int* value, int*[]? values = null);
+
+                void Swap(ref int* value, out int*[] values);
+
+                ref int* GetReference();
+
+                int Sum<T>(T values)
+                    where T : IEnumerable<int*[]>;
+            }
+
+            public interface ISource<T>
+            {
+                int Size { get; }
+
+                T Get();
+            }
+
+            public interface ICounter
+            {
+                long Size { get; }
+            }
+
+            public sealed unsafe class Buffer : IBuffer, ISource<int>
+            {
+                private int*[] items = new int*[] { (int*)1, (int*)2 };
+
+                public event Action<int*[]>? Changed;
+
+                public int* Current { get => items[0]; set => items[0] = value; }
+
+                public ref int* First => ref items[0];
+
+                public int this[int* index] => (int)index + items.Length;
+
+                public int Count => items.Length;
+
+                public int Size => 3;
+
+                public int* Next(int* value, int*[]? values = null) => value + (values?.Length ?? 0);
+
+                public void Swap(ref int* value, out int*[] values)
+                {
+                    var current = items[1];
+                    items[1] = value;
+                    value = current;
+                    values = items;
+                    Changed?.Invoke(items);
+                }
+
+                public ref int* GetReference() => ref items[1];
+
+                public int Sum<TItem>(TItem values)
+                    where TItem : IEnumerable<int*[]>
+                {
+                    var sum = 0;
+                    foreach (var value in values)
+                    {
+                        sum += value.Length;
+                    }
+
+                    return sum;
+                }
+
+                public int Get() => 4;
+            }
+
+            public sealed unsafe class PointerSource : ISource<int*[]>
+            {
+                int ISource<int*[]>.Size => 5;
+
+                int*[] ISource<int*[]>.Get() => new int*[] { (int*)6 };
+            }
+
+            public sealed class Counter<T> : ICounter
+            {
+                public long Size => 7;
+            }
+
+            [GenerateDelegateTo]
+            public unsafe partial class Facade : IBuffer, ISource<int>, ISource<int*[]>
+            {
+                [DelegateTo]
+                private readonly Buffer buffer = new();
+
+                [DelegateTo]
+                private readonly PointerSource source = new();
+            }
+
+            [GenerateDelegateTo]
+            public unsafe partial class SourceFacade : ISource<int*[]>
+            {
+                [DelegateTo]
+                private readonly PointerSource source = new();
+            }
+
+            [GenerateDelegateTo]
+            public unsafe partial class CounterFacade : ICounter, ISource<int*[]>
+            {
+                [DelegateTo]
+                private readonly Counter<int*[]> counter = new();
+
+                [DelegateTo]
+                private readonly PointerSource source = new();
+            }
+
+            public static unsafe class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    var raised = 0;
+                    Action<int*[]> handler = x => raised += x.Length;
+                    facade.Changed += handler;
+                    facade.First = (int*)11;
+                    var first = (nint)facade.Current;
+                    facade.Current = (int*)8;
+                    var value = (int*)9;
+                    facade.Swap(ref value, out var values);
+                    facade.Changed -= handler;
+                    var swapped = (nint)value;
+                    facade.Swap(ref value, out _);
+                    facade.GetReference() = (int*)10;
+                    ISource<int*[]> source = facade;
+                    var sourceFacade = new SourceFacade();
+                    var counterFacade = new CounterFacade();
+                    ISource<int*[]> counterSource = counterFacade;
+                    return $"{first} {(nint)facade.First} {facade[(int*)7]} {facade.Count} {(nint)facade.Next((int*)4, new int*[1])} " +
+                           $"{(nint)facade.Next((int*)4)} {swapped} {(nint)values[1]} {raised} {facade.Sum(new List<int*[]> { new int*[3] })} " +
+                           $"{facade.Size} {facade.Get()} {(nint)source.Get()[0]} {sourceFacade.Size} {(nint)sourceFacade.Get()[0]} {counterFacade.Size} {counterSource.Size}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("11 8 9 2 8 4 2 10 2 3 3 4 6 5 6 7 5", result);
+    }
+
+    [Fact]
+    public void DelegateToWritesUnsafeInDeclarationAndBody()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public unsafe interface IBuffer
+            {
+                int* Get();
+            }
+
+            public interface ISource<T>
+            {
+                int Size { get; }
+            }
+
+            [GenerateDelegateTo]
+            public unsafe partial class Facade : IBuffer, ISource<int*[]>
+            {
+                [DelegateTo]
+                private readonly IBuffer buffer;
+
+                [DelegateTo]
+                private readonly ISource<int*[]> source;
+
+                public Facade(IBuffer buffer, ISource<int*[]> source)
+                {
+                    this.buffer = buffer;
+                    this.source = source;
+                }
+            }
+            """;
+
+        // Act
+        var generated = GeneratorTestHelper.GetAllGeneratedSourceWithUnsafe(source);
+
+        // Assert
+        Assert.Contains("public unsafe int* Get()", generated, StringComparison.Ordinal);
+        Assert.Contains("unsafe { return this.buffer.Get(); }", generated, StringComparison.Ordinal);
+        Assert.Contains("public int Size", generated, StringComparison.Ordinal);
+        Assert.Contains("get { unsafe { return this.source.Size; } }", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TypeWithoutWrittenPointersIsGeneratedWithoutUnsafe()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Base<T>
+            {
+                public int Count { get; set; }
+            }
+
+            public interface ICounter
+            {
+                int Total { get; }
+            }
+
+            [GenerateToString]
+            [GenerateEquality]
+            [GenerateCompareTo]
+            public unsafe partial class Data
+            {
+                public int*[]? Field;
+
+                [CompareKey]
+                public int Id { get; set; }
+
+                [IgnoreToString]
+                [IgnoreEquality]
+                public int* Pointer { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial class CloneData : Base<int*[]>, IDeepCloneable<CloneData>
+            {
+                public int Id { get; }
+
+                [IgnoreClone]
+                public int* Pointer { get; set; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : ICounter
+            {
+                [DelegateTo]
+                private readonly ICounter counter;
+
+                public Facade(ICounter counter) => this.counter = counter;
+            }
+            """;
+
+        // Act
+        var generated = GeneratorTestHelper.GetAllGeneratedSourceWithUnsafe(source);
+
+        // Assert
+        Assert.DoesNotContain("unsafe", generated, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------

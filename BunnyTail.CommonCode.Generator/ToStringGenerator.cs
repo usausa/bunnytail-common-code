@@ -7,7 +7,6 @@ using System.Linq;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -64,7 +63,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         context.ReportDiagnostics(optionProvider.SelectMany(static (option, _) => option.Diagnostics));
 
         var allowUnsafeProvider = context.CompilationProvider
-            .Select(static (compilation, _) => compilation.Options is CSharpCompilationOptions { AllowUnsafe: true });
+            .Select(static (compilation, _) => PointerTypes.AllowsUnsafe(compilation));
         var generateOptionProvider = optionProvider
             .Combine(allowUnsafeProvider)
             .Select(static (x, _) => x.Left.Value with { SkipLocalsInit = x.Left.Value.SkipLocalsInit && x.Right });
@@ -347,11 +346,11 @@ public sealed class ToStringGenerator : IIncrementalGenerator
                     continue;
                 }
 
-                result.Add(GetMemberModel(property, property.Type, false, typeLocation, diagnostics, diagnostics));
+                result.Add(GetMemberModel(property, property.Type, false, compilation, typeLocation, diagnostics, diagnostics));
             }
             else if (member is IFieldSymbol field)
             {
-                result.Add(GetMemberModel(field, field.Type, true, typeLocation, diagnostics, fieldDiagnostics));
+                result.Add(GetMemberModel(field, field.Type, true, compilation, typeLocation, diagnostics, fieldDiagnostics));
             }
         }
 
@@ -381,15 +380,9 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         }
     }
 
-    private static MemberModel GetMemberModel(ISymbol symbol, ITypeSymbol type, bool isField, Location typeLocation, List<DiagnosticInfo> diagnostics, List<DiagnosticInfo> refStructDiagnostics)
+    private static MemberModel GetMemberModel(ISymbol symbol, ITypeSymbol type, bool isField, Compilation compilation, Location typeLocation, List<DiagnosticInfo> diagnostics, List<DiagnosticInfo> typeDiagnostics)
     {
         var (hasElements, isNullAssignable, isElementNullAssignable) = GetMemberType(type);
-
-        var isRefStruct = type.IsRefLikeType && !IsCharSpan(type);
-        if (isRefStruct)
-        {
-            refStructDiagnostics.Add(new DiagnosticInfo(Diagnostics.ToStringRefStructMember, GetSourceLocation(symbol) ?? typeLocation, symbol.Name, type.ToDisplayString()));
-        }
 
         var format = default(string?);
         var maskPattern = default(string?);
@@ -443,6 +436,12 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             }
         }
 
+        var isWritable = IsFixedMask(maskPattern) || (type.IsRefLikeType ? IsCharSpan(type) : !PointerTypes.IsPointer(type));
+        if (!isWritable)
+        {
+            typeDiagnostics.Add(new DiagnosticInfo(Diagnostics.ToStringMemberNotWritable, GetSourceLocation(symbol) ?? typeLocation, symbol.Name, type.ToDisplayString()));
+        }
+
         return new MemberModel(
             symbol.Name,
             isField,
@@ -454,7 +453,8 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             maxLength,
             maskChar,
             maskPattern,
-            isRefStruct);
+            isWritable,
+            PointerTypes.NeedsUnsafe(type, compilation));
     }
 
     private static ISymbol GetFormatDeclaration(ISymbol symbol)
@@ -466,6 +466,9 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
         return symbol;
     }
+
+    private static bool IsFixedMask(string? maskPattern) =>
+        !String.IsNullOrEmpty(maskPattern) && (ParseMask(maskPattern!) is { Head: 0, Tail: 0 });
 
     private static bool IsCharSpan(ITypeSymbol type) =>
         (type is INamedTypeSymbol { TypeArguments.Length: 1 } named) &&
@@ -480,7 +483,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         {
             if (typeSymbol is IArrayTypeSymbol arrayTypeSymbol)
             {
-                return (true, isNullAssignable, arrayTypeSymbol.ElementType.CanBeNull());
+                return (!PointerTypes.IsPointer(arrayTypeSymbol.ElementType), isNullAssignable, arrayTypeSymbol.ElementType.CanBeNull());
             }
 
             if (typeSymbol.HasFullyQualifiedMetadataName(GenericEnumerableName))
@@ -571,7 +574,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var member in type.Members)
         {
-            if ((member.IsField && (options.Members != MemberKindOption.PropertyAndField)) || member.IsRefStruct)
+            if ((member.IsField && (options.Members != MemberKindOption.PropertyAndField)) || !member.IsWritable)
             {
                 continue;
             }
@@ -615,7 +618,9 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             .Indent()
             .Append("public override string ToString()")
             .NewLine();
-        builder.BeginScope();
+
+        var isUnsafe = members.Any(static x => x.IsUnsafe);
+        PointerTypes.BeginBody(builder, isUnsafe);
 
         if (members.Count == 0)
         {
@@ -672,7 +677,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             .Append("return handler.ToStringAndClear();")
             .NewLine();
 
-        builder.EndScope();
+        PointerTypes.EndBody(builder, isUnsafe);
     }
 
     private static void BuildTypeNameCache(SourceBuilder builder, TypeModel type, string typeName, string head)
@@ -1328,7 +1333,8 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         int MaxLength,
         char MaskChar,
         string? MaskPattern,
-        bool IsRefStruct);
+        bool IsWritable,
+        bool IsUnsafe);
 
     private sealed record TypeModel(
         string Namespace,

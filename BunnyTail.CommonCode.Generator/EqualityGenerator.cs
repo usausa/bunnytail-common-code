@@ -66,6 +66,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         var compilation = context.SemanticModel.Compilation;
         var properties = new List<PropertyModel>();
         var diagnostics = new List<DiagnosticInfo>();
+        var isUnsafe = false;
         foreach (var member in MemberCollector.GetInstanceMembers(symbol))
         {
             if ((member is not IPropertySymbol property) || (property.DeclaredAccessibility != Accessibility.Public))
@@ -88,10 +89,10 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (property.Type.IsRefLikeType)
+            if (!IsComparable(property.Type, deepCollectionEquality))
             {
                 diagnostics.Add(new DiagnosticInfo(
-                    Diagnostics.EqualityRefStructMember,
+                    Diagnostics.EqualityPropertyNotComparable,
                     property.Locations.FirstOrDefault(static x => x.IsInSource) ?? syntax.Identifier.GetLocation(),
                     property.Name,
                     property.Type.ToDisplayString()));
@@ -106,6 +107,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 collection is CollectionKind.None or CollectionKind.ArraySegment ? null : CollectionTypes.GetAssignedCondition(property.Type),
                 property.Type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable),
                 segmentElementType?.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)));
+            isUnsafe = isUnsafe || PointerTypes.NeedsUnsafe(property.Type, compilation);
         }
 
         if (properties.Count == 0)
@@ -115,7 +117,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 : Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.EqualityNoProperties, syntax.Identifier.GetLocation(), symbol.Name));
         }
 
-        var overridableBaseTypes = GetOverridableBaseTypes(symbol, out var notOverridableBaseType);
+        var overridableBaseTypes = GetOverridableBaseTypes(symbol, compilation, out var notOverridableBaseType);
         if (notOverridableBaseType is not null)
         {
             diagnostics.Add(new DiagnosticInfo(Diagnostics.EqualityBaseNotOverridable, syntax.Identifier.GetLocation(), symbol.Name, notOverridableBaseType.Name));
@@ -132,17 +134,22 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 symbol.IsRefLikeType,
                 symbol.IsRecord,
                 symbol.IsSealed,
-                new EquatableArray<string>(overridableBaseTypes),
+                new EquatableArray<BaseTypeModel>(overridableBaseTypes),
                 generateOperators,
                 new EquatableArray<PropertyModel>(properties),
+                isUnsafe,
                 HintNameBuilder.BuildFromType(symbol, "Equality"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
 
-    private static List<string> GetOverridableBaseTypes(INamedTypeSymbol symbol, out INamedTypeSymbol? notOverridableBaseType)
+    private static bool IsComparable(ITypeSymbol type, bool deepCollectionEquality) =>
+        !type.IsRefLikeType &&
+        !PointerTypes.IsPointer(deepCollectionEquality && (type is IArrayTypeSymbol array) ? array.ElementType : type);
+
+    private static List<BaseTypeModel> GetOverridableBaseTypes(INamedTypeSymbol symbol, Compilation compilation, out INamedTypeSymbol? notOverridableBaseType)
     {
-        var types = new List<string>();
+        var types = new List<BaseTypeModel>();
         notOverridableBaseType = null;
         for (var type = symbol.BaseType; (type is not null) && (type.SpecialType != SpecialType.System_Object); type = type.BaseType)
         {
@@ -152,7 +159,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
             {
                 if (!IsEqualsClosed(symbol, type))
                 {
-                    types.Add(type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable));
+                    types.Add(new BaseTypeModel(type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable), PointerTypes.NeedsUnsafe(type, compilation)));
                 }
             }
             else if (method is not null)
@@ -368,8 +375,8 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         foreach (var baseType in type.OverridableBaseTypes)
         {
             builder.Indent()
-                .Append("public sealed override bool Equals(")
-                .Append(baseType)
+                .Append(baseType.IsUnsafe ? "public sealed override unsafe bool Equals(" : "public sealed override bool Equals(")
+                .Append(baseType.TypeName)
                 .Append("? other) => Equals((object?)other);")
                 .NewLine();
             builder.NewLine();
@@ -381,7 +388,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
             .Append(type.ClassName)
             .Append(type.IsValueType ? " other)" : "? other)")
             .NewLine();
-        builder.BeginScope();
+        PointerTypes.BeginBody(builder, type.IsUnsafe);
 
         if (!type.IsValueType)
         {
@@ -448,12 +455,12 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         }
 
         builder.Append(";").NewLine();
-        builder.EndScope();
+        PointerTypes.EndBody(builder, type.IsUnsafe);
         builder.NewLine();
 
         // GetHashCode
         builder.Indent().Append("public override int GetHashCode()").NewLine();
-        builder.BeginScope();
+        PointerTypes.BeginBody(builder, type.IsUnsafe);
         builder.Indent().Append("var hash = new global::System.HashCode();").NewLine();
         foreach (var prop in properties)
         {
@@ -497,7 +504,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
             }
         }
         builder.Indent().Append("return hash.ToHashCode();").NewLine();
-        builder.EndScope();
+        PointerTypes.EndBody(builder, type.IsUnsafe);
 
         // Operators
         if (type.GenerateOperators && !type.IsRecord)
@@ -964,6 +971,10 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         string ClassName,
         string Keyword);
 
+    private sealed record BaseTypeModel(
+        string TypeName,
+        bool IsUnsafe);
+
     private enum CollectionKind
     {
         None,
@@ -992,9 +1003,10 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         bool IsRefLike,
         bool IsRecord,
         bool IsSealed,
-        EquatableArray<string> OverridableBaseTypes,
+        EquatableArray<BaseTypeModel> OverridableBaseTypes,
         bool GenerateOperators,
         EquatableArray<PropertyModel> Properties,
+        bool IsUnsafe,
         string HintName,
         string DisplayName) : IGeneratedType;
 }

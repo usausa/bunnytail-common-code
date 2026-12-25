@@ -96,6 +96,8 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         var accessorTypes = new List<INamedTypeSymbol>();
         var accessorNames = new HashSet<string>(StringComparer.Ordinal);
         var diagnostics = new List<DiagnosticInfo>();
+        var allowsUnsafe = PointerTypes.AllowsUnsafe(compilation);
+        var isUnsafe = false;
         foreach (var member in target.Members)
         {
             var strategy = GetCloneStrategy(member, symbol, compilation);
@@ -116,7 +118,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             var accessor = isCloned && (access is WriteAccess.Setter or WriteAccess.Field)
                 ? GetAccessor(member, symbol, compilation, access == WriteAccess.Field, memberName, accessorTypes, accessorNames)
                 : null;
-            var isWritten = isCloned && ((accessor is not null) || (isFilled && member.IsNamed) || ((access == WriteAccess.Assignment) && !IsPointerField(member)));
+            var isWritten = isCloned && ((accessor is not null) || (isFilled && member.IsNamed) || ((access == WriteAccess.Assignment) && IsAssignable(member, allowsUnsafe)));
 
             // Reference types with no known deep-clone method fall back to a shallow copy, but notify the user via a diagnostic
             var isNotCloned = !isCopied && !isWritten;
@@ -141,6 +143,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
                     member.IsNamed,
                     (access != WriteAccess.Field) && member.IsReadFromBase,
                     accessor));
+                isUnsafe = isUnsafe || (allowsUnsafe && (PointerTypes.ContainsPointer(member.Type) || ((accessor is not null) && PointerTypes.ContainsPointer(member.Symbol.ContainingType))));
             }
         }
 
@@ -162,6 +165,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
                 GetMethodModifier(symbol, creation),
                 new EquatableArray<MemberModel>(members),
                 new EquatableArray<string>(accessorTypes.Select(static x => GetTypeParameterList(x))),
+                isUnsafe,
                 HintNameBuilder.BuildFromType(symbol, "DeepClone"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
@@ -213,8 +217,9 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         return false;
     }
 
-    private static bool IsPointerField(CloneMember member) =>
-        (member.Symbol is IFieldSymbol) && (member.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol);
+    private static bool IsAssignable(CloneMember member, bool allowsUnsafe) =>
+        (member.Symbol is not IFieldSymbol field) ||
+        (!field.IsFixedSizeBuffer && (allowsUnsafe || !PointerTypes.ContainsPointer(member.Type)));
 
     private static bool IsReported(CloneMember member, INamedTypeSymbol symbol, Compilation compilation) =>
         SymbolEqualityComparer.Default.Equals(member.Symbol.ContainingType, symbol) ||
@@ -280,7 +285,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         var type = member.Symbol.ContainingType;
         var memberType = member.Type;
         var typeArguments = GetTypeArguments(type).ToArray();
-        if (!typeArguments.Append(memberType).All(x => CanBeWritten(x, symbol, compilation)))
+        if (!typeArguments.Append(memberType).All(x => CanBeWritten(x, symbol, compilation, true)))
         {
             return null;
         }
@@ -292,7 +297,8 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             memberType = CloneMemberCollector.GetMemberType(member.Symbol.OriginalDefinition);
             var typeParameters = GetTypeArguments(type).Cast<ITypeParameterSymbol>().ToArray();
             if ((typeParameters.Select(static x => x.Name).Distinct().Count() != typeParameters.Length) ||
-                !typeParameters.SelectMany(static x => x.ConstraintTypes).Append(type).Append(memberType).All(x => CanBeWritten(x, compilation.Assembly, compilation)))
+                !typeParameters.SelectMany(static x => x.ConstraintTypes).Append(type).All(x => CanBeWritten(x, compilation.Assembly, compilation, false)) ||
+                !CanBeWritten(memberType, compilation.Assembly, compilation, true))
             {
                 return null;
             }
@@ -318,12 +324,17 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable),
             (isField ? memberType.WithNullableAnnotation(NullableAnnotation.NotAnnotated) : memberType).ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable),
             typeIndex,
-            String.Join(", ", typeArguments.Select(static x => x.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))));
+            String.Join(", ", typeArguments.Select(static x => x.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))),
+            PointerTypes.NeedsUnsafe(memberType, compilation));
     }
 
-    private static bool CanBeWritten(ITypeSymbol type, ISymbol within, Compilation compilation) =>
-        type.CanBeNamedWithin(within, compilation) &&
+    private static bool CanBeWritten(ITypeSymbol type, ISymbol within, Compilation compilation, bool isInUnsafe) =>
+        (type.CanBeNamedWithin(within, compilation) || (isInUnsafe && CanBeNamedInUnsafe(type, within, compilation))) &&
         !type.ContainsType(x => (x.TypeKind == TypeKind.Error) || ((x.SpecialType == SpecialType.None) && MemberCollector.CanBeObsolete(x) && MemberCollector.IsObsoleteError(x, within)));
+
+    private static bool CanBeNamedInUnsafe(ITypeSymbol type, ISymbol within, Compilation compilation) =>
+        PointerTypes.AllowsUnsafe(compilation) &&
+        !type.ContainsType(x => (x is INamedTypeSymbol) && !x.OriginalDefinition.CanBeNamedWithin(within, compilation));
 
     private static IEnumerable<ITypeSymbol> GetTypeArguments(INamedTypeSymbol type) =>
         type.ContainingType is null ? type.TypeArguments : GetTypeArguments(type.ContainingType).Concat(type.TypeArguments);
@@ -407,9 +418,9 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
     private static bool IsHandle(ITypeSymbol type) =>
         type switch
         {
-            IPointerTypeSymbol or IFunctionPointerTypeSymbol => true,
             INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable => IsHandle(nullable.TypeArguments[0]),
-            _ => (type.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr) ||
+            _ => PointerTypes.IsPointer(type) ||
+                 (type.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr) ||
                  (type.Name.EndsWith("GCHandle", StringComparison.Ordinal) && (type.ContainingNamespace?.ToDisplayString() == "System.Runtime.InteropServices"))
         };
 
@@ -594,7 +605,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
 
     private static void BuildDeepClone(SourceBuilder builder, TypeModel type, MemberModel[] members)
     {
-        builder.BeginScope();
+        PointerTypes.BeginBody(builder, type.IsUnsafe);
 
         builder.Indent().Append("var clone = ").Append(type.Creation switch
         {
@@ -670,7 +681,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             BuildCopyArray(builder);
         }
 
-        builder.EndScope(); // DeepClone method
+        PointerTypes.EndBody(builder, type.IsUnsafe); // DeepClone method
     }
 
     private static void BuildAssignment(SourceBuilder builder, MemberModel member, bool isValueType)
@@ -725,7 +736,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             .Append(", Name = ").Append(CSharpLiteral.Format(accessor.MemberName)).Append(")]")
             .NewLine();
         builder.Indent()
-            .Append(modifier).Append(accessor.IsField ? "ref " + accessor.ValueType + " __Field" : "void __Set").Append(accessor.Name)
+            .Append(modifier).AppendIf(accessor.IsUnsafe, "unsafe ").Append(accessor.IsField ? "ref " + accessor.ValueType + " __Field" : "void __Set").Append(accessor.Name)
             .Append("(").Append(refKind).Append(accessor.OwnerType).Append(" obj").Append(accessor.IsField ? string.Empty : ", " + accessor.ValueType + " value").Append(");")
             .NewLine();
     }
@@ -853,7 +864,8 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         string OwnerType,
         string ValueType,
         int TypeIndex,
-        string TypeArguments);
+        string TypeArguments,
+        bool IsUnsafe);
 
     private sealed record TypeModel(
         string Namespace,
@@ -865,6 +877,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         string Modifier,
         EquatableArray<MemberModel> Members,
         EquatableArray<string> AccessorTypes,
+        bool IsUnsafe,
         string HintName,
         string DisplayName) : IGeneratedType;
 }

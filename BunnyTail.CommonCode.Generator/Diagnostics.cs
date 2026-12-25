@@ -37,10 +37,10 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor ToStringRefStructMember { get; } = new(
+    public static DiagnosticDescriptor ToStringMemberNotWritable { get; } = new(
         id: "BTCC0103",
-        title: "Member of a ref struct type",
-        messageFormat: "Member of a ref struct type cannot be written, exclude it with [IgnoreToString]. member=[{0}], type=[{1}]",
+        title: "Member of a ref struct or pointer type",
+        messageFormat: "Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[{0}], type=[{1}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
@@ -89,10 +89,10 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor EqualityRefStructMember { get; } = new(
+    public static DiagnosticDescriptor EqualityPropertyNotComparable { get; } = new(
         id: "BTCC0202",
-        title: "Property of a ref struct type",
-        messageFormat: "Property of a ref struct type cannot be compared, exclude it with [IgnoreEquality]. property=[{0}], type=[{1}]",
+        title: "Property of a ref struct or pointer type",
+        messageFormat: "Property of a ref struct or pointer type cannot be compared, exclude it with [IgnoreEquality]. property=[{0}], type=[{1}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,

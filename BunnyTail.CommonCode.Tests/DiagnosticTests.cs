@@ -250,6 +250,55 @@ public class DiagnosticTests
     }
 
     [Fact]
+    public void Btcc0103PointerMemberEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public unsafe partial class Data
+            {
+                public int* Pointer { get; set; }
+
+                public void* Address { get; set; }
+
+                public delegate*<void> Function { get; set; }
+
+                [ToStringFormat(MaskPattern = "***##")]
+                public int* Masked { get; set; }
+
+                [ToStringFormat(MaskPattern = "#***")]
+                public int* MaskedTail { get; set; }
+
+                [ToStringFormat(MaskChar = '*')]
+                public int* Hidden { get; set; }
+
+                public int*[]? Array { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0103 8 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Pointer], type=[int*]",
+                "BTCC0103 10 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Address], type=[void*]",
+                "BTCC0103 12 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Function], type=[delegate*<void>]",
+                "BTCC0103 15 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Masked], type=[int*]",
+                "BTCC0103 18 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[MaskedTail], type=[int*]",
+                "BTCC0103 21 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Hidden], type=[int*]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
     public void RefStructFieldIsReportedOnlyWhenFieldsAreWritten()
     {
         // Arrange
@@ -594,6 +643,50 @@ public class DiagnosticTests
             """);
 
         Assert.Equal(["BTCC0202"], problems);
+    }
+
+    [Fact]
+    public void Btcc0202PointerPropertyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateEquality]
+            public unsafe partial class Data
+            {
+                public int* Pointer { get; set; }
+
+                public delegate*<void> Function { get; set; }
+
+                public int*[]? Array { get; set; }
+            }
+
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public unsafe partial class DeepData
+            {
+                public int*[]? Array { get; set; }
+
+                public List<int*[]>? List { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<EqualityGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0202 9 Property of a ref struct or pointer type cannot be compared, exclude it with [IgnoreEquality]. property=[Pointer], type=[int*]",
+                "BTCC0202 11 Property of a ref struct or pointer type cannot be compared, exclude it with [IgnoreEquality]. property=[Function], type=[delegate*<void>]",
+                "BTCC0202 19 Property of a ref struct or pointer type cannot be compared, exclude it with [IgnoreEquality]. property=[Array], type=[int*[]?]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
@@ -1188,7 +1281,83 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0305PointerPropertyEmitsDiagnostic()
+    public void Btcc0305PointerWithoutUnsafeCodeEmitsDiagnostic()
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System.Collections.Generic;
+
+            namespace Library;
+
+            public unsafe class Buffer
+            {
+                public int* Pointer;
+
+                public List<int*[]>? List;
+
+                public int* ReadOnly { get; }
+
+                public int Count;
+            }
+            """;
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class Data : Library.Buffer, IDeepCloneable<Data>
+            {
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafeLibrary<DeepCloneGenerator>(librarySource, source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0305 6 Member value is not cloned. member=[List], type=[Library.Buffer]",
+                "BTCC0305 6 Member value is not cloned. member=[Pointer], type=[Library.Buffer]",
+                "BTCC0305 6 Member value is not cloned. member=[ReadOnly], type=[Library.Buffer]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
+        Assert.Contains("clone.Count = this.Count;", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Btcc0305IgnoredFixedBufferEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public unsafe partial struct Data : IDeepCloneable<Data>
+            {
+                public fixed int Values[4];
+
+                [IgnoreClone]
+                public fixed int Ignored[4];
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(["BTCC0305 11 Member value is not cloned. member=[Ignored], type=[Test.Data]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0305ConstraintContainingPointerEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1198,23 +1367,19 @@ public class DiagnosticTests
 
             namespace Test;
 
-            [GenerateDeepClone]
-            public unsafe partial class Data : IDeepCloneable<Data>
+            public unsafe class Base<T>
+                where T : IEnumerable<int*[]>
             {
-                public int* Pointer { get; }
+                private int count;
 
-                public delegate*<void> Function { get; }
+                public int Count => count;
 
-                [ShallowClone]
-                public List<int*[]>? Shared { get; }
-
-                public int Value { get; }
+                public void Fill() => count = 1;
             }
 
             [GenerateDeepClone]
-            public unsafe partial struct StructData : IDeepCloneable<StructData>
+            public unsafe partial class Data : Base<List<int*[]>>, IDeepCloneable<Data>
             {
-                public int* Pointer { get; }
             }
             """;
 
@@ -1223,13 +1388,70 @@ public class DiagnosticTests
 
         // Assert
         Assert.Empty(result.CompilationErrors);
-        Assert.Equal(
-            [
-                "BTCC0305 9 Member value is not cloned. member=[Pointer], type=[Test.Data]",
-                "BTCC0305 11 Member value is not cloned. member=[Function], type=[Test.Data]",
-                "BTCC0305 14 Member value is not cloned. member=[Shared], type=[Test.Data]"
-            ],
-            result.GeneratorDiagnostics.Select(static x => Format(x)));
+        Assert.Equal(["BTCC0305 9 Member value is not cloned. member=[count], type=[Test.Base<System.Collections.Generic.List<int*[]>>]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void PointerMembersWithoutUnsafeCodeAreNotDropped()
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Library;
+
+            public unsafe class Buffer
+            {
+                public int* Pointer { get; set; }
+            }
+
+            public unsafe class Holder
+            {
+                [CompareKey]
+                public List<int*[]>? List { get; set; }
+            }
+
+            public unsafe interface IBuffer
+            {
+                int* Get();
+            }
+            """;
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class CloneData : Library.Buffer, IDeepCloneable<CloneData>
+            {
+            }
+
+            [GenerateToString]
+            [GenerateEquality]
+            [GenerateCompareTo]
+            public partial class Data : Library.Holder
+            {
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade
+            {
+                [DelegateTo]
+                private readonly Library.IBuffer buffer;
+
+                public Facade(Library.IBuffer buffer) => this.buffer = buffer;
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemsWithUnsafeLibrary(librarySource, source);
+
+        // Assert
+        Assert.All(problems, static x => Assert.Equal("CS0214", x.Id));
+        Assert.Equal(5, problems.Select(static x => x.Location.SourceTree?.FilePath).Distinct().Count());
     }
 
     [Fact]
@@ -1451,8 +1673,6 @@ public class DiagnosticTests
                 "BTCC0305 52 Member value is not cloned. member=[child], type=[Test.Data]",
                 "BTCC0305 54 Member value is not cloned. member=[link], type=[Test.Data]",
                 "BTCC0305 66 Member value is not cloned. member=[Next], type=[Test.Data]",
-                "BTCC0305 68 Member value is not cloned. member=[PublicPointer], type=[Test.Data]",
-                "BTCC0305 70 Member value is not cloned. member=[PublicFunction], type=[Test.Data]",
                 "BTCC0305 72 Member value is not cloned. member=[Internal], type=[Test.Data]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
@@ -1715,7 +1935,7 @@ public class DiagnosticTests
             }
 
             [GenerateCompareTo]
-            public partial class Data
+            public unsafe partial class Data
             {
                 [CompareKey(Order = 1)]
                 public Plain Struct { get; set; }
@@ -1746,6 +1966,51 @@ public class DiagnosticTests
 
                 [CompareKey(Order = 10)]
                 public (int, string) Tuple { get; set; }
+
+                [CompareKey(Order = 11)]
+                public int* Pointer { get; set; }
+
+                [CompareKey(Order = 12)]
+                public delegate*<void> Function { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<CompareToGenerator>(source);
+
+        // Assert
+        Assert.Equal(6, result.Problems.Count);
+        Assert.All(result.Problems, static x => Assert.Equal("BTCC0502", x.Id));
+        foreach (var name in new[] { "Struct", "Sealed", "Array", "Pair", "Pointer", "Function" })
+        {
+            Assert.Contains(result.Problems, x => x.GetMessage(CultureInfo.InvariantCulture).Contains($"member=[{name}]", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void Btcc0502RefStructKeyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public readonly ref struct Key : IComparable<Key>
+            {
+                public int CompareTo(Key other) => 0;
+            }
+
+            [GenerateCompareTo]
+            public ref partial struct Data
+            {
+                [CompareKey]
+                public Key Key { get; set; }
+
+                [CompareKey]
+                public int Id { get; set; }
             }
             """;
 
@@ -1753,12 +2018,8 @@ public class DiagnosticTests
         var result = GeneratorTestHelper.Run<CompareToGenerator>(source);
 
         // Assert
-        Assert.Equal(4, result.Problems.Count);
-        Assert.All(result.Problems, static x => Assert.Equal("BTCC0502", x.Id));
-        foreach (var name in new[] { "Struct", "Sealed", "Array", "Pair" })
-        {
-            Assert.Contains(result.Problems, x => x.GetMessage(CultureInfo.InvariantCulture).Contains($"member=[{name}]", StringComparison.Ordinal));
-        }
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(["BTCC0502 15 Key type implements neither IComparable<T> nor IComparable, or is a ref struct, and cannot be compared. member=[Key], type=[Test.Key]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
