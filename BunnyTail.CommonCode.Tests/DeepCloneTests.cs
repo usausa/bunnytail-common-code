@@ -1,5 +1,7 @@
 namespace BunnyTail.CommonCode;
 
+using System.Runtime.CompilerServices;
+
 [GenerateDeepClone]
 public partial class DeepCloneAuthorData : IDeepCloneable<DeepCloneAuthorData>
 {
@@ -47,6 +49,7 @@ public partial class DeepCloneProfileData : IDeepCloneable<DeepCloneProfileData>
 [GenerateDeepClone]
 public partial class DeepCloneIndexedData : IDeepCloneable<DeepCloneIndexedData>
 {
+    [IgnoreClone]
     private readonly Dictionary<string, string> map = [];
 
     public string Title { get; set; } = default!;
@@ -65,8 +68,67 @@ public partial record DeepCloneRecordData(string Name, List<string> Tags) : IDee
 
 [GenerateDeepClone]
 public partial record struct DeepCloneRecordStructData(int[] Values) : IDeepCloneable<DeepCloneRecordStructData>;
+
+[GenerateDeepClone]
+public partial class DeepCloneSettingsData : DeepCloneReferencedData<int>, IDeepCloneable<DeepCloneSettingsData>
+{
+    public DeepCloneAuthorData Author { get; } = new();
+
+    public int[] Sizes { get; } = [0];
+
+    public List<string> Recent { get; } = [];
+}
+
+public class DeepCloneReferencedData<T>
+{
+    private long version;
+
+    public Guid Id { get; } = Guid.NewGuid();
+
+    public T? Value { get; private set; }
+
+    public int Rank { get; internal set; }
+
+    public int Version
+    {
+        get => (int)version;
+        private set => version = value;
+    }
+
+    public List<T> Items { get; } = [];
+
+    public string Text => field ??= Guid.NewGuid().ToString();
+
+    public void Update(T value, int rank)
+    {
+        Value = value;
+        Rank = rank;
+        Version = rank;
+        Items.Add(value);
+    }
+}
 #pragma warning restore CA1819
 #pragma warning restore CA1002
+
+public class DeepCloneUnknownData
+{
+    private readonly long value;
+
+    public int Value
+    {
+        [CompilerGenerated]
+        get => (int)value;
+    }
+
+    public DeepCloneUnknownData()
+    {
+    }
+
+    public DeepCloneUnknownData(int value)
+    {
+        this.value = value;
+    }
+}
 
 public class DeepCloneTests
 {
@@ -203,6 +265,31 @@ public class DeepCloneTests
         Assert.Equal("Alice", clone.DisplayName); // init is cloned via the object initializer
         Assert.Equal(7, clone.Level);             // set is cloned via assignment
         Assert.Equal("Alice#7", clone.Badge);     // get-only is excluded from cloning but recomputed from the values
+    }
+
+    [Fact]
+    public void WhenGetOnlyPropertiesModifiedThenOriginalUnchanged()
+    {
+        // Arrange
+        var original = new DeepCloneSettingsData();
+        original.Update(5, 1);
+        original.Author.Name = "Alice";
+        original.Sizes[0] = 1;
+        original.Recent.Add("a");
+
+        // Act
+        var clone = original.DeepClone();
+        clone.Author.Name = "Bob";
+        clone.Sizes[0] = 2;
+        clone.Recent.Clear();
+
+        // Assert
+        Assert.Equal(original.Id, clone.Id);
+        Assert.Equal(5, clone.Value);
+        Assert.Equal(1, clone.Version);
+        Assert.Equal("Alice", original.Author.Name);
+        Assert.Equal(1, original.Sizes[0]);
+        Assert.Equal(["a"], original.Recent);
     }
 
     [Fact]

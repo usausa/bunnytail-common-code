@@ -27,31 +27,27 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 static (node, _) => IsTypeSyntax(node),
                 static (ctx, _) => GetTypeModel(ctx))
             .Collect();
-        var treeProvider = context.ForAttributeWithMetadataNameSyntaxTrees(
-            GenerateAttributeName,
-            static (node, _) => IsTypeSyntax(node));
 
-        context.RegisterSourceOutput(
-            targetProvider.Combine(treeProvider),
-            static (spc, input) => spc.ReportDiagnostics(GeneratedTypes.SelectDiagnostics(input.Left, "GenerateEquality").Distinct(), input.Right));
+        context.ReportDiagnostics(targetProvider
+            .SelectMany(static (x, _) => GeneratedTypes.SelectDiagnostics(x, "GenerateEquality").Distinct()));
 
         var models = targetProvider
             .SelectMany(static (x, _) => GeneratedTypes.SelectTypes(x))
             .WithTrackingName("Models");
-        context.RegisterImplementationSourceOutput(
+        context.RegisterSourceOutput(
             models,
             static (spc, type) => Execute(spc, type));
     }
 
     private static bool IsTypeSyntax(SyntaxNode node) =>
-        node is ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax;
+        node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax;
 
     private static Result<TypeModel> GetTypeModel(GeneratorAttributeSyntaxContext context)
     {
         var syntax = (TypeDeclarationSyntax)context.TargetNode;
         var symbol = (INamedTypeSymbol)context.TargetSymbol;
 
-        if (!GeneratedTypes.IsExtendable(syntax, symbol))
+        if (!context.CanAddPartialDeclaration())
         {
             return Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.EqualityInvalidTypeDefinition, syntax.Identifier.GetLocation(), symbol.Name));
         }
@@ -59,13 +55,13 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         var ns = String.IsNullOrEmpty(symbol.ContainingNamespace.Name) ? string.Empty : symbol.ContainingNamespace.ToDisplayString();
 
         var containingTypes = symbol.GetContainingTypes()
-            .Select(static x => new ContainingTypeModel(x.GetClassName(), x.GetDeclarationKeyword()))
+            .Select(static x => new ContainingTypeModel(x.GetDeclarationName(), x.GetDeclarationKeyword()))
             .ToArray();
 
         var attr = context.Attributes[0];
 
         var generateOperators = GetBoolArg(attr, nameof(TypeModel.GenerateOperators)) ?? true;
-        var deepCollectionEquality = GetBoolArg(attr, nameof(TypeModel.DeepCollectionEquality)) ?? false;
+        var deepCollectionEquality = GetBoolArg(attr, "DeepCollectionEquality") ?? false;
 
         var compilation = context.SemanticModel.Compilation;
         var properties = new List<PropertyModel>();
@@ -77,12 +73,17 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if ((property.GetMethod is null) || !compilation.IsSymbolAccessibleWithin(property.GetMethod, symbol))
+            if ((syntax is UnionDeclarationSyntax) && !property.IsImplicitlyDeclared)
             {
                 continue;
             }
 
-            if (property.HasAttribute(IgnoreAttributeName))
+            if (!MemberCollector.IsReadable(property, symbol, compilation))
+            {
+                continue;
+            }
+
+            if (MemberCollector.HasEffectiveAttribute(property, IgnoreAttributeName))
             {
                 continue;
             }
@@ -97,10 +98,14 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 continue;
             }
 
+            var collection = deepCollectionEquality ? ClassifyCollection(property.Type) : CollectionKind.None;
+            var segmentElementType = collection == CollectionKind.ArraySegment ? ((INamedTypeSymbol)property.Type).TypeArguments[0] : null;
             properties.Add(new PropertyModel(
                 property.Name,
-                ClassifyCollection(property.Type),
-                property.Type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)));
+                collection,
+                collection is CollectionKind.None or CollectionKind.ArraySegment ? null : CollectionTypes.GetAssignedCondition(property.Type),
+                property.Type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable),
+                segmentElementType?.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)));
         }
 
         if (properties.Count == 0)
@@ -110,7 +115,13 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 : Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.EqualityNoProperties, syntax.Identifier.GetLocation(), symbol.Name));
         }
 
-        var className = symbol.GetClassName();
+        var overridableBaseTypes = GetOverridableBaseTypes(symbol, out var notOverridableBaseType);
+        if (notOverridableBaseType is not null)
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.EqualityBaseNotOverridable, syntax.Identifier.GetLocation(), symbol.Name, notOverridableBaseType.Name));
+        }
+
+        var className = symbol.GetDeclarationName();
         return new Result<TypeModel>(
             new TypeModel(
                 ns,
@@ -121,13 +132,70 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 symbol.IsRefLikeType,
                 symbol.IsRecord,
                 symbol.IsSealed,
+                new EquatableArray<string>(overridableBaseTypes),
                 generateOperators,
-                deepCollectionEquality,
                 new EquatableArray<PropertyModel>(properties),
-                HintNameBuilder.Build(ns, [.. containingTypes.Select(static x => x.ClassName), className, "Equality"]),
+                HintNameBuilder.BuildFromType(symbol, "Equality"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
+
+    private static List<string> GetOverridableBaseTypes(INamedTypeSymbol symbol, out INamedTypeSymbol? notOverridableBaseType)
+    {
+        var types = new List<string>();
+        notOverridableBaseType = null;
+        for (var type = symbol.BaseType; (type is not null) && (type.SpecialType != SpecialType.System_Object); type = type.BaseType)
+        {
+            var method = FindEquals(type, type);
+            var isGenerated = (method is null) && type.HasAttribute(GenerateAttributeName);
+            if (isGenerated || ((method is not null) && (method.IsVirtual || method.IsOverride || method.IsAbstract) && !method.IsSealed))
+            {
+                if (!IsEqualsClosed(symbol, type))
+                {
+                    types.Add(type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable));
+                }
+            }
+            else if (method is not null)
+            {
+                notOverridableBaseType ??= type;
+            }
+
+            if (isGenerated)
+            {
+                break;
+            }
+        }
+
+        return types;
+    }
+
+    private static bool IsEqualsClosed(INamedTypeSymbol symbol, INamedTypeSymbol parameterType)
+    {
+        if (FindEquals(symbol, parameterType) is not null)
+        {
+            return true;
+        }
+
+        for (var type = symbol.BaseType; type is not null; type = type.BaseType)
+        {
+            if (FindEquals(type, parameterType) is { IsSealed: true })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IMethodSymbol? FindEquals(INamedTypeSymbol type, INamedTypeSymbol parameterType) =>
+        type.GetMembers("Equals")
+            .OfType<IMethodSymbol>()
+            .FirstOrDefault(x => !x.IsStatic &&
+                                 (x.Arity == 0) &&
+                                 (x.DeclaredAccessibility == Accessibility.Public) &&
+                                 (x.Parameters.Length == 1) &&
+                                 (x.Parameters[0].RefKind == RefKind.None) &&
+                                 SymbolEqualityComparer.Default.Equals(x.Parameters[0].Type, parameterType));
 
     private static bool? GetBoolArg(AttributeData attr, string name)
     {
@@ -157,7 +225,22 @@ public sealed class EqualityGenerator : IIncrementalGenerator
             return CollectionKind.Sequence;
         }
 
-        var isEnumerable = false;
+        if (CollectionTypes.IsImmutableArray(typeSymbol))
+        {
+            return CollectionKind.ImmutableArray;
+        }
+
+        if (CollectionTypes.IsArraySegment(typeSymbol))
+        {
+            return CollectionKind.ArraySegment;
+        }
+
+        if (CollectionTypes.IsHashSet(typeSymbol))
+        {
+            return CollectionKind.HashSet;
+        }
+
+        var kind = CollectionKind.None;
         foreach (var type in Self(typeSymbol).Concat(typeSymbol.AllInterfaces))
         {
             if (type is not INamedTypeSymbol { IsGenericType: true } named)
@@ -165,26 +248,48 @@ public sealed class EqualityGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (named.HasFullyQualifiedMetadataName("System.Collections.Generic.ISet`1") ||
-                named.HasFullyQualifiedMetadataName("System.Collections.Generic.IReadOnlySet`1") ||
-                named.HasFullyQualifiedMetadataName("System.Collections.Generic.IDictionary`2") ||
+            if (named.HasFullyQualifiedMetadataName("System.Collections.Generic.IDictionary`2") ||
                 named.HasFullyQualifiedMetadataName("System.Collections.Generic.IReadOnlyDictionary`2"))
             {
-                return CollectionKind.Unordered;
+                if (!IsNotNull(named.TypeArguments[0]))
+                {
+                    return CollectionKind.Unordered;
+                }
+
+                return CollectionTypes.IsDictionary(typeSymbol) ? CollectionKind.Dictionary : CollectionKind.UnorderedPairs;
             }
 
-            if (named.HasFullyQualifiedMetadataName("System.Collections.Generic.IEnumerable`1"))
+            if (named.HasFullyQualifiedMetadataName("System.Collections.Generic.ISet`1") ||
+                named.HasFullyQualifiedMetadataName("System.Collections.Generic.IReadOnlySet`1"))
             {
-                isEnumerable = true;
+                kind = CollectionKind.Unordered;
+            }
+            else if ((kind == CollectionKind.None) && named.HasFullyQualifiedMetadataName("System.Collections.Generic.IEnumerable`1"))
+            {
+                kind = CollectionKind.Sequence;
             }
         }
 
-        return isEnumerable ? CollectionKind.Sequence : CollectionKind.None;
+        return kind;
 
         static IEnumerable<ITypeSymbol> Self(ITypeSymbol symbol)
         {
             yield return symbol;
         }
+    }
+
+    private static bool IsNotNull(ITypeSymbol type)
+    {
+        if (type.IsNullableType())
+        {
+            return false;
+        }
+
+        return (type is not ITypeParameterSymbol parameter) ||
+               parameter.IsValueType ||
+               parameter.HasNotNullConstraint ||
+               (parameter.HasReferenceTypeConstraint && (parameter.ReferenceTypeConstraintNullableAnnotation != NullableAnnotation.Annotated)) ||
+               parameter.ConstraintTypes.Any(IsNotNull);
     }
 
     // ------------------------------------------------------------
@@ -195,7 +300,7 @@ public sealed class EqualityGenerator : IIncrementalGenerator
     {
         context.CancellationToken.ThrowIfCancellationRequested();
 
-        var builder = new SourceBuilder();
+        using var builder = new SourceBuilder();
         BuildSource(builder, type);
 
         context.AddSource(type.HintName, builder);
@@ -260,9 +365,19 @@ public sealed class EqualityGenerator : IIncrementalGenerator
             builder.NewLine();
         }
 
+        foreach (var baseType in type.OverridableBaseTypes)
+        {
+            builder.Indent()
+                .Append("public sealed override bool Equals(")
+                .Append(baseType)
+                .Append("? other) => Equals((object?)other);")
+                .NewLine();
+            builder.NewLine();
+        }
+
         // Equals(T) for value types, Equals(T?) for reference types
         builder.Indent()
-            .Append(type.IsRecord && !type.IsValueType && !type.IsSealed ? "public virtual bool Equals(" : "public bool Equals(")
+            .Append(type.IsSealed ? "public bool Equals(" : "public virtual bool Equals(")
             .Append(type.ClassName)
             .Append(type.IsValueType ? " other)" : "? other)")
             .NewLine();
@@ -300,10 +415,15 @@ public sealed class EqualityGenerator : IIncrementalGenerator
             }
 
             var name = CSharpIdentifier.Escape(prop.Name);
-            if ((prop.Collection != CollectionKind.None) && type.DeepCollectionEquality)
+            if (prop.Collection != CollectionKind.None)
             {
                 builder
-                    .Append(prop.Collection == CollectionKind.Unordered ? "__UnorderedEqualOrBothNull(this." : "__SequenceEqualOrBothNull(this.")
+                    .Append(prop.Collection switch
+                    {
+                        CollectionKind.Unordered or CollectionKind.HashSet => "__UnorderedEqualOrBothNull(this.",
+                        CollectionKind.UnorderedPairs or CollectionKind.Dictionary => "__DictionaryEqualOrBothNull(this.",
+                        _ => "__SequenceEqualOrBothNull(this."
+                    })
                     .Append(name)
                     .Append(", other.")
                     .Append(name)
@@ -338,26 +458,42 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         foreach (var prop in properties)
         {
             var name = CSharpIdentifier.Escape(prop.Name);
-            if ((prop.Collection == CollectionKind.Sequence) && type.DeepCollectionEquality)
+            if (prop.Collection == CollectionKind.None)
             {
-                builder.Indent().Append("if (this.").Append(name).Append(" is not null)").NewLine();
-                builder.BeginScope();
-                builder.Indent().Append("foreach (var item in this.").Append(name).Append(")").NewLine();
-                builder.BeginScope();
-                builder.Indent().Append("hash.Add(item);").NewLine();
-                builder.EndScope();
-                builder.EndScope();
+                builder.Indent().Append("hash.Add(this.").Append(name).Append(");").NewLine();
+                continue;
             }
-            else if ((prop.Collection == CollectionKind.Unordered) && type.DeepCollectionEquality)
+
+            if (prop.AssignedCondition is not null)
             {
-                builder.Indent().Append("if (this.").Append(name).Append(" is not null)").NewLine();
+                builder.Indent().Append("if (this.").Append(name).Append(prop.AssignedCondition).Append(")").NewLine();
                 builder.BeginScope();
+            }
+
+            if (prop.Collection is CollectionKind.Unordered or CollectionKind.HashSet)
+            {
                 builder.Indent().Append("hash.Add(__UnorderedHash(this.").Append(name).Append("));").NewLine();
-                builder.EndScope();
+            }
+            else if (prop.Collection is CollectionKind.UnorderedPairs or CollectionKind.Dictionary)
+            {
+                builder.Indent().Append("hash.Add(__DictionaryHash(this.").Append(name).Append("));").NewLine();
             }
             else
             {
-                builder.Indent().Append("hash.Add(this.").Append(name).Append(");").NewLine();
+                builder.Indent().Append("foreach (var item in ");
+                if (prop.SegmentElementTypeName is not null)
+                {
+                    builder.Append("(global::System.ReadOnlySpan<").Append(prop.SegmentElementTypeName).Append(">)");
+                }
+                builder.Append("this.").Append(name).Append(")").NewLine();
+                builder.BeginScope();
+                builder.Indent().Append("hash.Add(item);").NewLine();
+                builder.EndScope();
+            }
+
+            if (prop.AssignedCondition is not null)
+            {
+                builder.EndScope();
             }
         }
         builder.Indent().Append("return hash.ToHashCode();").NewLine();
@@ -409,90 +545,49 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         }
 
         // Comparison helpers
-        if (type.DeepCollectionEquality && properties.Any(static x => x.Collection == CollectionKind.Sequence))
+        if (properties.Any(static x => x.Collection == CollectionKind.Sequence))
         {
-            builder.NewLine();
-            builder.Indent()
-                .Append("private static bool __SequenceEqualOrBothNull<__T>(")
-                .NewLine();
-            builder.Indent()
-                .Append("    global::System.Collections.Generic.IEnumerable<__T>? a,")
-                .NewLine();
-            builder.Indent()
-                .Append("    global::System.Collections.Generic.IEnumerable<__T>? b)")
-                .NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("if (a is null)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("return b is null;").NewLine();
-            builder.EndScope();
-            builder.Indent().Append("if (b is null)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("return false;").NewLine();
-            builder.EndScope();
-            builder.Indent()
-                .Append("return global::System.Linq.Enumerable.SequenceEqual(a, b);")
-                .NewLine();
-            builder.EndScope();
+            BuildSequenceEqual(builder);
         }
 
-        if (type.DeepCollectionEquality && properties.Any(static x => x.Collection == CollectionKind.Unordered))
+        if (properties.Any(static x => x.Collection == CollectionKind.ImmutableArray))
         {
-            // Comparison helpers
-            builder.NewLine();
-            builder.Indent()
-                .Append("private static bool __UnorderedEqualOrBothNull<__T>(")
-                .NewLine();
-            builder.Indent()
-                .Append("    global::System.Collections.Generic.IEnumerable<__T>? a,")
-                .NewLine();
-            builder.Indent()
-                .Append("    global::System.Collections.Generic.IEnumerable<__T>? b)")
-                .NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("if (a is null)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("return b is null;").NewLine();
-            builder.EndScope();
-            builder.Indent().Append("if (b is null)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("return false;").NewLine();
-            builder.EndScope();
+            BuildSpanEqual(builder, "global::System.Collections.Immutable.ImmutableArray<__T>", ".IsDefault", "a.AsSpan(), b.AsSpan()");
+        }
 
-            // Unordered comparison
-            builder.Indent().Append("var counts = new global::System.Collections.Generic.Dictionary<global::System.ValueTuple<__T>, int>();").NewLine();
-            builder.Indent().Append("var balance = 0;").NewLine();
-            builder.Indent().Append("foreach (var item in a)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("counts.TryGetValue(global::System.ValueTuple.Create(item), out var count);").NewLine();
-            builder.Indent().Append("counts[global::System.ValueTuple.Create(item)] = count + 1;").NewLine();
-            builder.Indent().Append("balance++;").NewLine();
-            builder.EndScope();
-            builder.Indent().Append("foreach (var item in b)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("if (!counts.TryGetValue(global::System.ValueTuple.Create(item), out var count) || (count == 0))").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("return false;").NewLine();
-            builder.EndScope();
-            builder.Indent().Append("counts[global::System.ValueTuple.Create(item)] = count - 1;").NewLine();
-            builder.Indent().Append("balance--;").NewLine();
-            builder.EndScope();
-            builder.Indent().Append("return balance == 0;").NewLine();
-            builder.EndScope();
+        if (properties.Any(static x => x.Collection == CollectionKind.ArraySegment))
+        {
+            BuildSpanEqual(builder, "global::System.ArraySegment<__T>", ".Array is null", "(global::System.ReadOnlySpan<__T>)a, (global::System.ReadOnlySpan<__T>)b");
+        }
 
-            // Unordered hash helper
-            builder.NewLine();
-            builder.Indent()
-                .Append("private static int __UnorderedHash<__T>(global::System.Collections.Generic.IEnumerable<__T> source)")
-                .NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("var hash = 0;").NewLine();
-            builder.Indent().Append("foreach (var item in source)").NewLine();
-            builder.BeginScope();
-            builder.Indent().Append("hash = unchecked(hash + (item is null ? 0 : global::System.Collections.Generic.EqualityComparer<__T>.Default.GetHashCode(item)));").NewLine();
-            builder.EndScope();
-            builder.Indent().Append("return hash;").NewLine();
-            builder.EndScope();
+        var hasUnorderedPairs = properties.Any(static x => x.Collection is CollectionKind.UnorderedPairs or CollectionKind.Dictionary);
+        if (hasUnorderedPairs)
+        {
+            BuildDictionaryEqual(builder);
+            BuildUnorderedPairsHash(builder);
+        }
+
+        if (properties.Any(static x => x.Collection == CollectionKind.Dictionary))
+        {
+            BuildDictionaryHash(builder);
+        }
+
+        var hasUnordered = properties.Any(static x => x.Collection is CollectionKind.Unordered or CollectionKind.HashSet);
+        if (hasUnordered)
+        {
+            BuildUnorderedEqual(builder);
+            BuildUnorderedHash(builder);
+        }
+
+        if (properties.Any(static x => x.Collection == CollectionKind.HashSet))
+        {
+            BuildHashSetHash(builder);
+        }
+
+        if (hasUnorderedPairs || hasUnordered)
+        {
+            BuildUnorderedRestEqual(builder);
+            BuildCanLookUp(builder);
         }
 
         builder.EndScope();
@@ -501,6 +596,364 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         {
             builder.EndScope();
         }
+    }
+
+    private static void BuildSequenceEqual(SourceBuilder builder)
+    {
+        builder.NewLine();
+        BuildEqualSignature(builder, "__SequenceEqualOrBothNull<__T>", "global::System.Collections.Generic.IEnumerable<__T>?");
+        builder.BeginScope();
+        builder.Indent().Append("if (a is null)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return b is null;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if (b is null)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("return global::System.Linq.Enumerable.SequenceEqual(a, b);").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildSpanEqual(SourceBuilder builder, string type, string unassigned, string spans)
+    {
+        builder.NewLine();
+        BuildEqualSignature(builder, "__SequenceEqualOrBothNull<__T>", type);
+        builder.BeginScope();
+        builder.Indent().Append("if (a").Append(unassigned).Append(")").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return b").Append(unassigned).Append(";").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if (b").Append(unassigned).Append(")").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("return global::System.MemoryExtensions.SequenceEqual(").Append(spans).Append(", null);").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildEqualSignature(SourceBuilder builder, string name, string type)
+    {
+        builder.Indent().Append("private static bool ").Append(name).Append("(").NewLine();
+        builder.Indent().Append("    ").Append(type).Append(" a,").NewLine();
+        builder.Indent().Append("    ").Append(type).Append(" b)").NewLine();
+    }
+
+    private static void BuildDictionaryEqual(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static bool __DictionaryEqualOrBothNull<__TKey, __TValue>(").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>>? a,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>>? b)").NewLine();
+        builder.Indent().Append("    where __TKey : notnull").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (global::System.Object.ReferenceEquals(a, b))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if ((a is null) || (b is null))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if ((a.GetType() == typeof(global::System.Collections.Generic.Dictionary<__TKey, __TValue>)) && (b.GetType() == typeof(global::System.Collections.Generic.Dictionary<__TKey, __TValue>)))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __DictionaryEqual((global::System.Collections.Generic.Dictionary<__TKey, __TValue>)a, (global::System.Collections.Generic.Dictionary<__TKey, __TValue>)b);").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("using var left = a.GetEnumerator();").NewLine();
+        builder.Indent().Append("using var right = b.GetEnumerator();").NewLine();
+        builder.Indent().Append("while (left.MoveNext())").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (!right.MoveNext())").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var x = left.Current;").NewLine();
+        builder.Indent().Append("var y = right.Current;").NewLine();
+        builder.Indent().Append("var isSameKey = global::System.Collections.Generic.EqualityComparer<__TKey>.Default.Equals(x.Key, y.Key);").NewLine();
+        builder.Indent().Append("if (!isSameKey || !global::System.Collections.Generic.EqualityComparer<__TValue>.Default.Equals(x.Value, y.Value))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __DictionaryRestEqual(a, b, left, right, isSameKey, 0);").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("return !right.MoveNext();").NewLine();
+        builder.EndScope();
+        builder.NewLine();
+        builder.Indent().Append("private static bool __DictionaryEqual<__TKey, __TValue>(").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.Dictionary<__TKey, __TValue> a,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.Dictionary<__TKey, __TValue> b)").NewLine();
+        builder.Indent().Append("    where __TKey : notnull").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (a.Count != b.Count)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if (a.Count == 0)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var left = a.GetEnumerator();").NewLine();
+        builder.Indent().Append("var right = b.GetEnumerator();").NewLine();
+        builder.Indent().Append("for (var rest = a.Count; left.MoveNext() && right.MoveNext(); rest--)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var x = left.Current;").NewLine();
+        builder.Indent().Append("var y = right.Current;").NewLine();
+        builder.Indent().Append("var isSameKey = global::System.Collections.Generic.EqualityComparer<__TKey>.Default.Equals(x.Key, y.Key);").NewLine();
+        builder.Indent().Append("if (!isSameKey || !global::System.Collections.Generic.EqualityComparer<__TValue>.Default.Equals(x.Value, y.Value))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (!__CanLookUp(a.Comparer) || !__CanLookUp(b.Comparer))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __DictionaryRestEqual(a, b, left, right, isSameKey, rest);").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if (isSameKey)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("do").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("y = right.Current;").NewLine();
+        builder.Indent().Append("if (!a.TryGetValue(y.Key, out var value) || !global::System.Collections.Generic.EqualityComparer<__TValue>.Default.Equals(value, y.Value))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("while (right.MoveNext());").NewLine();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.NewLine();
+        builder.Indent().Append("private static bool __DictionaryRestEqual<__TKey, __TValue>(").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>> a,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>> b,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerator<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>> left,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerator<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>> right,").NewLine();
+        builder.Indent().Append("    bool isSameKey,").NewLine();
+        builder.Indent().Append("    int capacity)").NewLine();
+        builder.Indent().Append("    where __TKey : notnull").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var values = new global::System.Collections.Generic.Dictionary<global::System.ValueTuple<__TKey>, __TValue>(capacity);").NewLine();
+        builder.Indent().Append("do").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var x = left.Current;").NewLine();
+        builder.Indent().Append("if (!values.TryAdd(new(x.Key), x.Value))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("using var first = a.GetEnumerator();").NewLine();
+        builder.Indent().Append("using var second = b.GetEnumerator();").NewLine();
+        builder.Indent().Append("return first.MoveNext() && second.MoveNext() && __UnorderedRestEqual(first, second, 0);").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("while (left.MoveNext());").NewLine();
+        builder.Indent().Append("if (isSameKey)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("do").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var y = right.Current;").NewLine();
+        builder.Indent().Append("if (!values.Remove(new(y.Key), out var value) || !global::System.Collections.Generic.EqualityComparer<__TValue>.Default.Equals(value, y.Value))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("while (right.MoveNext());").NewLine();
+        builder.Indent().Append("return values.Count == 0;").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildUnorderedPairsHash(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static int __DictionaryHash<__TKey, __TValue>(global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>> source)").NewLine();
+        builder.Indent().Append("    where __TKey : notnull").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var hash = 0;").NewLine();
+        builder.Indent().Append("foreach (var item in source)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("hash = unchecked(hash + __DictionaryItemHash(item));").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("return hash;").NewLine();
+        builder.EndScope();
+        builder.NewLine();
+        builder.Indent().Append("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]").NewLine();
+        builder.Indent().Append("private static int __DictionaryItemHash<__TKey, __TValue>(global::System.Collections.Generic.KeyValuePair<__TKey, __TValue> item)").NewLine();
+        builder.Indent().Append("    where __TKey : notnull =>").NewLine();
+        builder.Indent().Append("    !global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<__TValue>() && (default(__TValue) is global::System.IEquatable<__TValue> or global::System.Enum)").NewLine();
+        builder.Indent().Append("        ? global::System.HashCode.Combine(item.Key, item.Value)").NewLine();
+        builder.Indent().Append("        : global::System.HashCode.Combine(item.Key);").NewLine();
+    }
+
+    private static void BuildDictionaryHash(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static int __DictionaryHash<__TKey, __TValue>(global::System.Collections.Generic.Dictionary<__TKey, __TValue> source)").NewLine();
+        builder.Indent().Append("    where __TKey : notnull").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (source.GetType() != typeof(global::System.Collections.Generic.Dictionary<__TKey, __TValue>))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __DictionaryHash((global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<__TKey, __TValue>>)source);").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var hash = 0;").NewLine();
+        builder.Indent().Append("if (source.Count == 0)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return hash;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var items = source.GetEnumerator();").NewLine();
+        builder.Indent().Append("while (items.MoveNext())").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("hash = unchecked(hash + __DictionaryItemHash(items.Current));").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("return hash;").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildUnorderedEqual(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static bool __UnorderedEqualOrBothNull<__T>(").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerable<__T>? a,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerable<__T>? b)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (global::System.Object.ReferenceEquals(a, b))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if ((a is null) || (b is null))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if ((a.GetType() == typeof(global::System.Collections.Generic.HashSet<__T>)) && (b.GetType() == typeof(global::System.Collections.Generic.HashSet<__T>)))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __HashSetEqual((global::System.Collections.Generic.HashSet<__T>)a, (global::System.Collections.Generic.HashSet<__T>)b);").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("using var left = a.GetEnumerator();").NewLine();
+        builder.Indent().Append("using var right = b.GetEnumerator();").NewLine();
+        builder.Indent().Append("while (left.MoveNext())").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (!right.MoveNext())").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if (!global::System.Collections.Generic.EqualityComparer<__T>.Default.Equals(left.Current, right.Current))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __UnorderedRestEqual(left, right, 0);").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("return !right.MoveNext();").NewLine();
+        builder.EndScope();
+        builder.NewLine();
+        builder.Indent().Append("private static bool __HashSetEqual<__T>(").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.HashSet<__T> a,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.HashSet<__T> b)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (a.Count != b.Count)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("if (a.Count == 0)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var left = a.GetEnumerator();").NewLine();
+        builder.Indent().Append("var right = b.GetEnumerator();").NewLine();
+        builder.Indent().Append("for (var rest = a.Count; left.MoveNext() && right.MoveNext(); rest--)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (!global::System.Collections.Generic.EqualityComparer<__T>.Default.Equals(left.Current, right.Current))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (!__CanLookUp(a.Comparer) || !__CanLookUp(b.Comparer))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __UnorderedRestEqual(left, right, rest);").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("do").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (!a.Contains(right.Current))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("while (right.MoveNext());").NewLine();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+        builder.Indent().Append("return true;").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildUnorderedHash(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static int __UnorderedHash<__T>(global::System.Collections.Generic.IEnumerable<__T> source)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var hash = 0;").NewLine();
+        builder.Indent().Append("foreach (var item in source)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("hash = unchecked(hash + (item is null ? 0 : global::System.Collections.Generic.EqualityComparer<__T>.Default.GetHashCode(item)));").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("return hash;").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildHashSetHash(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static int __UnorderedHash<__T>(global::System.Collections.Generic.HashSet<__T> source)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("if (source.GetType() != typeof(global::System.Collections.Generic.HashSet<__T>))").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return __UnorderedHash((global::System.Collections.Generic.IEnumerable<__T>)source);").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var hash = 0;").NewLine();
+        builder.Indent().Append("if (source.Count == 0)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return hash;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("var items = source.GetEnumerator();").NewLine();
+        builder.Indent().Append("while (items.MoveNext())").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var item = items.Current;").NewLine();
+        builder.Indent().Append("hash = unchecked(hash + (item is null ? 0 : global::System.Collections.Generic.EqualityComparer<__T>.Default.GetHashCode(item)));").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("return hash;").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildUnorderedRestEqual(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static bool __UnorderedRestEqual<__T>(").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerator<__T> left,").NewLine();
+        builder.Indent().Append("    global::System.Collections.Generic.IEnumerator<__T> right,").NewLine();
+        builder.Indent().Append("    int capacity)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("var counts = new global::System.Collections.Generic.Dictionary<global::System.ValueTuple<__T>, int>(capacity);").NewLine();
+        builder.Indent().Append("var balance = 0;").NewLine();
+        builder.Indent().Append("do").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("global::System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(counts, new(left.Current), out _)++;").NewLine();
+        builder.Indent().Append("balance++;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("while (left.MoveNext());").NewLine();
+        builder.Indent().Append("do").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("ref var count = ref global::System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(counts, new(right.Current), out _);").NewLine();
+        builder.Indent().Append("if (count == 0)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("return false;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("count--;").NewLine();
+        builder.Indent().Append("balance--;").NewLine();
+        builder.EndScope();
+        builder.Indent().Append("while (right.MoveNext());").NewLine();
+        builder.Indent().Append("return balance == 0;").NewLine();
+        builder.EndScope();
+    }
+
+    private static void BuildCanLookUp(SourceBuilder builder)
+    {
+        builder.NewLine();
+        builder.Indent().Append("private static bool __CanLookUp<__T>(global::System.Collections.Generic.IEqualityComparer<__T> comparer) =>").NewLine();
+        builder.Indent().Append("    (!global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<__T>() || (typeof(__T) == typeof(string))) &&").NewLine();
+        builder.Indent().Append("    (global::System.Object.ReferenceEquals(comparer, global::System.Collections.Generic.EqualityComparer<__T>.Default) || global::System.Object.ReferenceEquals(comparer, global::System.StringComparer.Ordinal));").NewLine();
     }
 
     // ------------------------------------------------------------
@@ -515,13 +968,20 @@ public sealed class EqualityGenerator : IIncrementalGenerator
     {
         None,
         Sequence,
-        Unordered
+        ImmutableArray,
+        ArraySegment,
+        Unordered,
+        HashSet,
+        UnorderedPairs,
+        Dictionary
     }
 
     private sealed record PropertyModel(
         string Name,
         CollectionKind Collection,
-        string TypeName);
+        string? AssignedCondition,
+        string TypeName,
+        string? SegmentElementTypeName);
 
     private sealed record TypeModel(
         string Namespace,
@@ -532,8 +992,8 @@ public sealed class EqualityGenerator : IIncrementalGenerator
         bool IsRefLike,
         bool IsRecord,
         bool IsSealed,
+        EquatableArray<string> OverridableBaseTypes,
         bool GenerateOperators,
-        bool DeepCollectionEquality,
         EquatableArray<PropertyModel> Properties,
         string HintName,
         string DisplayName) : IGeneratedType;

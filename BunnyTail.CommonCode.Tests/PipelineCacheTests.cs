@@ -8,7 +8,6 @@ public sealed class PipelineCacheTests
 {
     private const string UnrelatedSource =
         """
-        namespace Other;
 
         internal sealed class Unrelated;
         """;
@@ -35,6 +34,23 @@ public sealed class PipelineCacheTests
         [GenerateToString]
         public partial class AddedData
         {
+            public int Id { get; set; }
+        }
+        """;
+
+    private const string ToStringDiagnosticSource =
+        """
+        using System;
+
+        using BunnyTail.CommonCode;
+
+        namespace Test;
+
+        [GenerateToString]
+        public ref partial struct Data
+        {
+            public Span<int> Values { get; set; }
+
             public int Id { get; set; }
         }
         """;
@@ -99,8 +115,13 @@ public sealed class PipelineCacheTests
 
         namespace Test;
 
+        public class DataBase<T>
+        {
+            public T? Id { get; }
+        }
+
         [GenerateDeepClone]
-        public partial class Data : IDeepCloneable<Data>
+        public partial class Data : DataBase<int>, IDeepCloneable<Data>
         {
             public string Name { get; set; } = default!;
         }
@@ -114,6 +135,19 @@ public sealed class PipelineCacheTests
 
         [GenerateDeepClone]
         public partial class AddedData : IDeepCloneable<AddedData>
+        {
+            public string Name { get; set; } = default!;
+        }
+        """;
+
+    private const string DeepCloneAbstractSource =
+        """
+        using BunnyTail.CommonCode;
+
+        namespace Test;
+
+        [GenerateDeepClone]
+        public abstract partial class Data : IDeepCloneable<Data>
         {
             public string Name { get; set; } = default!;
         }
@@ -165,12 +199,24 @@ public sealed class PipelineCacheTests
     public void UnrelatedEditKeepsToStringModelCached()
     {
         // Arrange & Act
-        var result = GeneratorTestHelper.RunIncremental<ToStringGenerator>(ToStringSource, UnrelatedSource);
+        var result = GeneratorTestHelper.RunIncrementalEdit<ToStringGenerator>(ToStringSource, "\n" + ToStringSource + UnrelatedSource);
 
         // Assert
         Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);
         Assert.NotEmpty(result.OutputReasons);
         Assert.DoesNotContain(result.OutputReasons, static x => x.IsChanged());
+    }
+
+    [Fact]
+    public void EditAboveDiagnosticKeepsToStringCodeCached()
+    {
+        // Arrange & Act
+        var result = GeneratorTestHelper.RunIncrementalEdit<ToStringGenerator>(ToStringDiagnosticSource, "\n" + ToStringDiagnosticSource);
+
+        // Assert
+        Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);
+        Assert.Single(result.OutputReasons, static x => x.IsChanged());
+        Assert.Contains(result.OutputReasons, static x => !x.IsChanged());
     }
 
     [Fact]
@@ -191,7 +237,7 @@ public sealed class PipelineCacheTests
     public void UnrelatedEditKeepsEqualityModelCached()
     {
         // Arrange & Act
-        var result = GeneratorTestHelper.RunIncremental<EqualityGenerator>(EqualitySource, UnrelatedSource);
+        var result = GeneratorTestHelper.RunIncrementalEdit<EqualityGenerator>(EqualitySource, "\n" + EqualitySource + UnrelatedSource);
 
         // Assert
         Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);
@@ -217,7 +263,7 @@ public sealed class PipelineCacheTests
     public void UnrelatedEditKeepsCompareToModelCached()
     {
         // Arrange & Act
-        var result = GeneratorTestHelper.RunIncremental<CompareToGenerator>(CompareToSource, UnrelatedSource);
+        var result = GeneratorTestHelper.RunIncrementalEdit<CompareToGenerator>(CompareToSource, "\n" + CompareToSource + UnrelatedSource);
 
         // Assert
         Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);
@@ -243,7 +289,19 @@ public sealed class PipelineCacheTests
     public void UnrelatedEditKeepsDeepCloneModelCached()
     {
         // Arrange & Act
-        var result = GeneratorTestHelper.RunIncremental<DeepCloneGenerator>(DeepCloneSource, UnrelatedSource);
+        var result = GeneratorTestHelper.RunIncrementalEdit<DeepCloneGenerator>(DeepCloneSource, "\n" + DeepCloneSource + UnrelatedSource);
+
+        // Assert
+        Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);
+        Assert.NotEmpty(result.OutputReasons);
+        Assert.DoesNotContain(result.OutputReasons, static x => x.IsChanged());
+    }
+
+    [Fact]
+    public void MemberEditKeepsAbstractDeepCloneModelCached()
+    {
+        // Arrange & Act
+        var result = GeneratorTestHelper.RunIncrementalEdit<DeepCloneGenerator>(DeepCloneAbstractSource, DeepCloneAbstractSource.Replace("Name", "Text", StringComparison.Ordinal));
 
         // Assert
         Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);
@@ -269,7 +327,7 @@ public sealed class PipelineCacheTests
     public void UnrelatedEditKeepsDelegateToModelCached()
     {
         // Arrange & Act
-        var result = GeneratorTestHelper.RunIncremental<DelegateToGenerator>(DelegateToSource, UnrelatedSource);
+        var result = GeneratorTestHelper.RunIncrementalEdit<DelegateToGenerator>(DelegateToSource, "\n" + DelegateToSource + UnrelatedSource);
 
         // Assert
         Assert.Equal(result.FirstGeneratedText, result.SecondGeneratedText);

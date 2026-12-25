@@ -3,20 +3,24 @@
   <PropertyGroup>
     <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <IsAotCompatible>true</IsAotCompatible>
-    <NoWarn>$(NoWarn);NU5118;NU5129</NoWarn>
   </PropertyGroup>
 
   <PropertyGroup>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
-    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackBuildOutputs</TargetsForTfmSpecificContentInPackage>
+    <BeforePack>$(BeforePack);PackGenerator</BeforePack>
   </PropertyGroup>
 
-  <Target Name="PackBuildOutputs" DependsOnTargets="SatelliteDllsProjectOutputGroup;DebugSymbolsProjectOutputGroup">
+  <ItemGroup>
+    <None Include="..\BunnyTail.CommonCode.props" Pack="true" PackagePath="build\BunnyTail.CommonCode.props" Visible="false" />
+    <None Include="..\BunnyTail.CommonCode.targets" Pack="true" PackagePath="build\BunnyTail.CommonCode.targets" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="PackGenerator">
+    <MSBuild Projects="..\BunnyTail.CommonCode.Generator\BunnyTail.CommonCode.Generator.csproj" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="GeneratorAssembly" />
+    </MSBuild>
     <ItemGroup>
-      <TfmSpecificPackageFile Include="..\BunnyTail.CommonCode.Generator\bin\$(Configuration)\netstandard2.0\BunnyTail.CommonCode.Generator.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-      <TfmSpecificPackageFile Include="$(PKGSourceGenerateHelper)\lib\netstandard2.0\SourceGenerateHelper.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-      <TfmSpecificPackageFile Include="..\BunnyTail.CommonCode.props" Pack="true" PackagePath="build\BunnyTail.CommonCode.props" Visible="false" />
-      <TfmSpecificPackageFile Include="..\BunnyTail.CommonCode.targets" Pack="true" PackagePath="build\BunnyTail.CommonCode.targets" Visible="false" />
+      <None Include="@(GeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     </ItemGroup>
   </Target>
 
@@ -26,10 +30,6 @@
     <Description>Common code source generator.</Description>
     <PackageTags>sourcegenerator</PackageTags>
   </PropertyGroup>
-
-  <ItemGroup>
-    <PackageReference Include="SourceGenerateHelper" Version="2.0.0" GeneratePathProperty="true" PrivateAssets="all" />
-  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\BunnyTail.CommonCode.Generator\BunnyTail.CommonCode.Generator.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />

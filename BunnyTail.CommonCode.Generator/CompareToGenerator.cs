@@ -26,31 +26,27 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 static (node, _) => IsTypeSyntax(node),
                 static (ctx, _) => GetTypeModel(ctx))
             .Collect();
-        var treeProvider = context.ForAttributeWithMetadataNameSyntaxTrees(
-            GenerateAttributeName,
-            static (node, _) => IsTypeSyntax(node));
 
-        context.RegisterSourceOutput(
-            targetProvider.Combine(treeProvider),
-            static (spc, input) => spc.ReportDiagnostics(GeneratedTypes.SelectDiagnostics(input.Left, "GenerateCompareTo").Distinct(), input.Right));
+        context.ReportDiagnostics(targetProvider
+            .SelectMany(static (x, _) => GeneratedTypes.SelectDiagnostics(x, "GenerateCompareTo").Distinct()));
 
         var models = targetProvider
             .SelectMany(static (x, _) => GeneratedTypes.SelectTypes(x))
             .WithTrackingName("Models");
-        context.RegisterImplementationSourceOutput(
+        context.RegisterSourceOutput(
             models,
             static (spc, type) => Execute(spc, type));
     }
 
     private static bool IsTypeSyntax(SyntaxNode node) =>
-        node is ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax;
+        node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax;
 
     private static Result<TypeModel> GetTypeModel(GeneratorAttributeSyntaxContext context)
     {
         var syntax = (TypeDeclarationSyntax)context.TargetNode;
         var symbol = (INamedTypeSymbol)context.TargetSymbol;
 
-        if (!GeneratedTypes.IsExtendable(syntax, symbol))
+        if (!context.CanAddPartialDeclaration())
         {
             return Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.CompareToInvalidTypeDefinition, syntax.Identifier.GetLocation(), symbol.Name));
         }
@@ -58,7 +54,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         var ns = String.IsNullOrEmpty(symbol.ContainingNamespace.Name) ? string.Empty : symbol.ContainingNamespace.ToDisplayString();
 
         var containingTypes = symbol.GetContainingTypes()
-            .Select(static x => new ContainingTypeModel(x.GetClassName(), x.GetDeclarationKeyword()))
+            .Select(static x => new ContainingTypeModel(x.GetDeclarationName(), x.GetDeclarationKeyword()))
             .ToArray();
 
         var generateOperators = GetBoolArg(context.Attributes[0], nameof(TypeModel.GenerateOperators)) ?? true;
@@ -75,7 +71,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var keyAttr = member.FindAttribute(CompareKeyAttributeName);
+            var keyAttr = MemberCollector.FindEffectiveAttribute(member, CompareKeyAttributeName);
             if (keyAttr is null)
             {
                 continue;
@@ -83,7 +79,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
 
             var type = member switch
             {
-                IPropertySymbol { GetMethod: not null } property when compilation.IsSymbolAccessibleWithin(property.GetMethod, symbol) => property.Type,
+                IPropertySymbol property when MemberCollector.IsReadable(property, symbol, compilation) => property.Type,
                 IFieldSymbol field => field.Type,
                 _ => null
             };
@@ -113,7 +109,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 : Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.CompareToNoKeys, syntax.Identifier.GetLocation(), symbol.Name));
         }
 
-        var className = symbol.GetClassName();
+        var className = symbol.GetDeclarationName();
         return new Result<TypeModel>(
             new TypeModel(
                 ns,
@@ -124,7 +120,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 symbol.IsRefLikeType,
                 generateOperators,
                 new EquatableArray<KeyModel>(keys.OrderBy(static k => k.Order).Select(static k => new KeyModel(k.Name, k.TypeName))),
-                HintNameBuilder.Build(ns, [.. containingTypes.Select(static x => x.ClassName), className, "CompareTo"]),
+                HintNameBuilder.BuildFromType(symbol, "CompareTo"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
@@ -206,7 +202,7 @@ public sealed class CompareToGenerator : IIncrementalGenerator
     {
         context.CancellationToken.ThrowIfCancellationRequested();
 
-        var builder = new SourceBuilder();
+        using var builder = new SourceBuilder();
         BuildSource(builder, type);
 
         context.AddSource(type.HintName, builder);
@@ -297,34 +293,10 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         if (type.GenerateOperators)
         {
             builder.NewLine();
-            builder.Indent()
-                .Append("public static bool operator <(")
-                .Append(type.ClassName)
-                .Append(" left, ")
-                .Append(type.ClassName)
-                .Append(" right) => left.CompareTo(right) < 0;")
-                .NewLine();
-            builder.Indent()
-                .Append("public static bool operator >(")
-                .Append(type.ClassName)
-                .Append(" left, ")
-                .Append(type.ClassName)
-                .Append(" right) => left.CompareTo(right) > 0;")
-                .NewLine();
-            builder.Indent()
-                .Append("public static bool operator <=(")
-                .Append(type.ClassName)
-                .Append(" left, ")
-                .Append(type.ClassName)
-                .Append(" right) => left.CompareTo(right) <= 0;")
-                .NewLine();
-            builder.Indent()
-                .Append("public static bool operator >=(")
-                .Append(type.ClassName)
-                .Append(" left, ")
-                .Append(type.ClassName)
-                .Append(" right) => left.CompareTo(right) >= 0;")
-                .NewLine();
+            BuildOperator(builder, type, "<", "left is null ? right is not null : ");
+            BuildOperator(builder, type, ">", "left is not null && ");
+            BuildOperator(builder, type, "<=", "left is null || ");
+            BuildOperator(builder, type, ">=", "left is null ? right is null : ");
         }
 
         builder.EndScope();
@@ -333,6 +305,23 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         {
             builder.EndScope();
         }
+    }
+
+    private static void BuildOperator(SourceBuilder builder, TypeModel type, string operatorName, string nullComparison)
+    {
+        builder.Indent()
+            .Append("public static bool operator ")
+            .Append(operatorName)
+            .Append("(")
+            .Append(type.ClassName)
+            .Append(type.IsValueType ? " left, " : "? left, ")
+            .Append(type.ClassName)
+            .Append(type.IsValueType ? " right) => " : "? right) => ")
+            .Append(type.IsValueType ? string.Empty : nullComparison)
+            .Append("left.CompareTo(right) ")
+            .Append(operatorName)
+            .Append(" 0;")
+            .NewLine();
     }
 
     // ------------------------------------------------------------

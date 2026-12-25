@@ -2,10 +2,12 @@ namespace BunnyTail.CommonCode;
 
 using System.Globalization;
 using System.Reflection;
+using System.Text;
 
 using BunnyTail.CommonCode.Generator;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 public class DiagnosticTests
 {
@@ -76,6 +78,26 @@ public class DiagnosticTests
         // Assert
         Assert.DoesNotContain(result.Problems, static x => x.Id == "CS8785");
         Assert.Single(result.GeneratedSources);
+    }
+
+    [Fact]
+    public void NonPartialUnionEmitsDiagnostic()
+    {
+        var problems = GeneratorTestHelper.GetProblemIdsWithLanguageVersion(
+            LanguageVersion.CSharp15,
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            [GenerateEquality]
+            [GenerateDelegateTo]
+            [GenerateCompareTo]
+            public union Data(int, string);
+            """);
+
+        Assert.Equal(["BTCC0101", "BTCC0201", "BTCC0401", "BTCC0501"], problems.Order(StringComparer.Ordinal));
     }
 
     // ------------------------------------------------------------
@@ -312,8 +334,20 @@ public class DiagnosticTests
         Assert.Empty(result.Problems);
     }
 
-    [Fact]
-    public void EscapedStringOptionIsUnescaped()
+    [Theory]
+    [InlineData("#;%41", "#;%41")]
+    [InlineData("\r|\u0085", "\\r|\\u0085")]
+    [InlineData("\u2028|\u2029", "\\u2028|\\u2029")]
+    [InlineData("\" | \"", " | ")]
+    [InlineData("\"|", "\\\"|")]
+    [InlineData("|\"", "|\\\"")]
+    [InlineData("\"", "\\\"")]
+    [InlineData("\"\"", ", ")]
+    [InlineData(" | ", "|")]
+    [InlineData("\t\u3000|\u00A0", "|")]
+    [InlineData(" \n ", "\\n")]
+    [InlineData(" ", ", ")]
+    public void EncodedStringOptionIsDecoded(string value, string expected)
     {
         // Arrange
         const string source =
@@ -332,11 +366,11 @@ public class DiagnosticTests
             """;
 
         // Act
-        var result = GeneratorTestHelper.RunWithOption<ToStringGenerator>("_CommonCodeGeneratorToStringSeparator", "\"%23%3B \"", source);
+        var result = GeneratorTestHelper.RunWithOption<ToStringGenerator>("_CommonCodeGeneratorToStringSeparator", Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), source);
 
         // Assert
         Assert.Empty(result.Problems);
-        Assert.Contains("#; Name = ", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Contains($"\"{expected}Name = \"", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -408,6 +442,59 @@ public class DiagnosticTests
 
         // Assert
         Assert.Contains(diagnostics, static x => x.Id == "BTCC0107");
+    }
+
+    [Fact]
+    public void FormatOfOverriddenPropertyIsReportedAtItsDeclaration()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Base
+            {
+                [ToStringFormat("N2")]
+                public virtual int Secret { get; set; }
+
+                [IgnoreToString]
+                public virtual int Hidden { get; set; }
+
+                [ToStringFormat(MaskChar = '*', MaskPattern = "###")]
+                public virtual string? Both { get; set; }
+
+                [ToStringFormat]
+                public virtual int None { get; set; }
+            }
+
+            [GenerateToString]
+            public partial class Data : Base
+            {
+                [IgnoreToString]
+                public override int Secret { get; set; }
+
+                [ToStringFormat("N2")]
+                public override int Hidden { get; set; }
+
+                public override string? Both { get; set; }
+
+                public override int None { get; set; }
+            }
+            """;
+
+        // Act
+        var diagnostics = GeneratorTestHelper.GetDiagnostics<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Equal(
+            [
+                "BTCC0105 27 Member is excluded by [IgnoreToString]. member=[Hidden]",
+                "BTCC0106 14 MaskChar is overridden by MaskPattern. member=[Both]",
+                "BTCC0107 17 [ToStringFormat] has no effective setting. member=[None]"
+            ],
+            diagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
@@ -525,6 +612,106 @@ public class DiagnosticTests
             """);
 
         Assert.Contains(diagnostics, static x => x.Id == "BTCC0203");
+    }
+
+    [Fact]
+    public void Btcc0204NotOverridableBaseEqualsEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Shape
+            {
+                public string? Color { get; set; }
+
+                public bool Equals(Shape? other) => (other is not null) && (Color == other.Color);
+            }
+
+            [GenerateEquality]
+            public partial class Circle : Shape
+            {
+                public double Radius { get; set; }
+            }
+
+            [GenerateEquality]
+            public partial class Ring : Circle
+            {
+                public double Inner { get; set; }
+            }
+
+            public class Polygon : Shape
+            {
+                public bool Equals(Polygon? other) => other is not null;
+            }
+
+            [GenerateEquality]
+            public partial class Square : Polygon
+            {
+                public double Side { get; set; }
+            }
+
+            public class Entity<TSelf>
+            {
+                public virtual bool Equals(TSelf? other) => other is null;
+            }
+
+            public class User : Entity<User>
+            {
+                public sealed override bool Equals(User? other) => other is null;
+            }
+
+            [GenerateEquality]
+            public partial class Member : User
+            {
+                public int Id { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<EqualityGenerator>(source);
+
+        // Assert
+        Assert.All(result.Problems, static x => Assert.Equal("BTCC0204", x.Id));
+        Assert.All(result.Problems, static x => Assert.Equal(DiagnosticSeverity.Warning, x.Severity));
+        Assert.Equal(
+            [
+                "Equals of a base type cannot be overridden. type=[Circle], base=[Shape]",
+                "Equals of a base type cannot be overridden. type=[Member], base=[User]",
+                "Equals of a base type cannot be overridden. type=[Square], base=[Polygon]"
+            ],
+            result.Problems.Select(static x => x.GetMessage(CultureInfo.InvariantCulture)).Order(StringComparer.Ordinal));
+        Assert.Equal(4, result.GeneratedSources.Count);
+    }
+
+    [Fact]
+    public void Btcc0204NotOverridableEqualsOfAttributedBaseEmitsDiagnostic()
+    {
+        var diagnostics = GeneratorTestHelper.GetDiagnostics<EqualityGenerator>(
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateEquality]
+            public partial class Shape
+            {
+                public string? Color { get; set; }
+
+                public bool Equals(Shape? other) => (other is not null) && (Color == other.Color);
+            }
+
+            [GenerateEquality]
+            public partial class Circle : Shape
+            {
+                public double Radius { get; set; }
+            }
+            """);
+
+        Assert.Equal(["BTCC0204"], diagnostics.Select(static x => x.Id));
     }
 
     [Fact]
@@ -653,6 +840,742 @@ public class DiagnosticTests
 
         Assert.Contains(diagnostics, static x => x.Id == "BTCC0304");
     }
+
+    [Fact]
+    public void Btcc0304GetOnlyPropertyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class BaseData
+            {
+                public Dictionary<int, int> BaseMap { get; } = [];
+
+                public Dictionary<int, int> SettableMap { get; set; } = [];
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : BaseData, IDeepCloneable<Data>
+            {
+                public Dictionary<int, int> Map { get; } = [];
+
+                public Dictionary<int, int> SameMap => Map;
+
+                [IgnoreClone]
+                public Dictionary<int, int> IgnoredMap { get; } = [];
+            }
+
+            [GenerateDeepClone]
+            public partial class DerivedData : Data, IDeepCloneable<DerivedData>
+            {
+            }
+
+            [GenerateDeepClone]
+            public partial class ReferencedData : DeepCloneReferencedData<object>, IDeepCloneable<ReferencedData>
+            {
+            }
+            """;
+
+        // Act
+        var diagnostics = GeneratorTestHelper.Run<DeepCloneGenerator>(source).GeneratorDiagnostics;
+
+        // Assert
+        Assert.Equal(
+            [
+                "BTCC0304 8 Member is not deep cloned, and its value is shared. member=[BaseMap], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0304 16 Member is not deep cloned, and its value is shared. member=[Map], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0304 30 Member is not deep cloned, and its value is shared. member=[Value], type=[object?]"
+            ],
+            diagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0305NotWritablePropertyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Outer<T>
+            {
+                public class Base<T>
+                {
+                    public int Id { get; } = 1;
+
+                    public List<int> Items { get; } = [];
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class SameNameData : Outer<int>.Base<string>, IDeepCloneable<SameNameData>
+            {
+            }
+
+            public partial class Container
+            {
+                private class Hidden<T>
+                {
+                    public T? Value { get; private set; }
+                }
+
+                [GenerateDeepClone]
+                private partial class HiddenData : Hidden<int>, IDeepCloneable<HiddenData>
+                {
+                }
+
+                [GenerateDeepClone]
+                private partial class OwnData<T> : IDeepCloneable<OwnData<T>>
+                {
+                    public int Value { get; }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class ReferencedData : DeepCloneUnknownData, IDeepCloneable<ReferencedData>
+            {
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0305 10 Member value is not cloned. member=[Id], type=[Test.Outer<int>.Base<string>]",
+                "BTCC0305 25 Member value is not cloned. member=[Value], type=[Test.Container.Hidden<int>]",
+                "BTCC0305 41 Member value is not cloned. member=[Value], type=[BunnyTail.CommonCode.DeepCloneUnknownData]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0305ReferenceAssemblyOfOldCompilerEmitsDiagnostic()
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System.Collections.Generic;
+
+            namespace Library;
+
+            public class Entity
+            {
+                public int Id { get; }
+
+                public virtual List<int> Items { get; } = [];
+
+                public virtual object? Tag { get; set; }
+
+                public int Twice => Id * 2;
+            }
+            """;
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+            using Library;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class Data : Entity, IDeepCloneable<Data>
+            {
+                public override List<int> Items => base.Items;
+
+                public override object? Tag
+                {
+                    get => base.Tag;
+                    set => base.Tag = value;
+                }
+            }
+            """;
+
+        // Act
+        var diagnostics = GeneratorTestHelper.GetDiagnosticsWithOldReferenceAssembly<DeepCloneGenerator>(librarySource, source);
+
+        // Assert
+        Assert.Equal(
+            [
+                "BTCC0304 12 Member is not deep cloned, and its value is shared. member=[Tag], type=[object?]",
+                "BTCC0305 8 Member value is not cloned. member=[Id], type=[Library.Entity]"
+            ],
+            diagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Btcc0305TypeOfOtherGeneratorEmitsDiagnostic()
+    {
+        // Arrange
+        const string otherSource =
+            """
+            namespace Other;
+
+            public struct Handle
+            {
+            }
+
+            public interface IEntity
+            {
+            }
+            """;
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+            using Other;
+
+            namespace Test;
+
+            public class Base<T>
+            {
+                public int Id { get; private set; }
+            }
+
+            public class EntityBase<T>
+                where T : IEntity
+            {
+                public int Id { get; private set; }
+            }
+
+            public class Entity : IEntity
+            {
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : IDeepCloneable<Data>
+            {
+                public Handle Value { get; }
+
+                public Handle[]? Values { get; }
+
+                public (int Id, Handle? Value) Pair { get; }
+
+                public List<Handle> Items { get; } = [];
+            }
+
+            [GenerateDeepClone]
+            public partial class DerivedData : Base<List<Handle>>, IDeepCloneable<DerivedData>
+            {
+            }
+
+            [GenerateDeepClone]
+            public partial class EntityData : EntityBase<Entity>, IDeepCloneable<EntityData>
+            {
+            }
+
+            [GenerateDeepClone]
+            public partial struct StructData : IDeepCloneable<StructData>
+            {
+                public Handle Value { get; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithOtherGenerator<DeepCloneGenerator>(otherSource, source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0305 25 Member value is not cloned. member=[Value], type=[Test.Data]",
+                "BTCC0305 27 Member value is not cloned. member=[Values], type=[Test.Data]",
+                "BTCC0305 29 Member value is not cloned. member=[Pair], type=[Test.Data]",
+                "BTCC0305 9 Member value is not cloned. member=[Id], type=[Test.Base<System.Collections.Generic.List<Handle>>]",
+                "BTCC0305 15 Member value is not cloned. member=[Id], type=[Test.EntityBase<Test.Entity>]",
+                "BTCC0304 47 Member is not deep cloned, and its value is shared. member=[Value], type=[Handle]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0305ObsoleteTypeEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [Obsolete("removed", true)]
+            public struct OldValue
+            {
+            }
+
+            [Obsolete("aging")]
+            public struct AgingValue
+            {
+            }
+
+            [Obsolete("removed", true)]
+            public class OldBase<T>
+            {
+                private T? last;
+            }
+
+            [Obsolete("aging")]
+            public class AgingBase<T> : OldBase<T>
+            {
+                private OldValue first;
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : IDeepCloneable<Data>
+            {
+                [Obsolete("aging")]
+                public AgingValue Aging { get; }
+
+                [Obsolete("removed", true)]
+                public OldValue Value { get; set; }
+
+                [Obsolete("removed", true)]
+                public List<OldValue>? Values { get; set; }
+
+                [Obsolete("removed", true)]
+                private OldValue current;
+
+                [Obsolete("removed", true)]
+                private OldValues.Nested nested;
+            }
+
+            [Obsolete("old")]
+            [GenerateDeepClone]
+            public partial class OldData : AgingBase<int>, IDeepCloneable<OldData>
+            {
+                public OldValue Value { get; }
+
+                private readonly OldValue current;
+            }
+
+            [Obsolete("removed", true)]
+            public static class OldValues
+            {
+                public struct Nested
+                {
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0305 37 Member value is not cloned. member=[Value], type=[Test.Data]",
+                "BTCC0305 40 Member value is not cloned. member=[Values], type=[Test.Data]",
+                "BTCC0305 43 Member value is not cloned. member=[current], type=[Test.Data]",
+                "BTCC0305 46 Member value is not cloned. member=[nested], type=[Test.Data]",
+                "BTCC0305 21 Member value is not cloned. member=[last], type=[Test.OldBase<int>]",
+                "BTCC0305 27 Member value is not cloned. member=[first], type=[Test.AgingBase<int>]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0305PointerPropertyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public unsafe partial class Data : IDeepCloneable<Data>
+            {
+                public int* Pointer { get; }
+
+                public delegate*<void> Function { get; }
+
+                [ShallowClone]
+                public List<int*[]>? Shared { get; }
+
+                public int Value { get; }
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial struct StructData : IDeepCloneable<StructData>
+            {
+                public int* Pointer { get; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0305 9 Member value is not cloned. member=[Pointer], type=[Test.Data]",
+                "BTCC0305 11 Member value is not cloned. member=[Function], type=[Test.Data]",
+                "BTCC0305 14 Member value is not cloned. member=[Shared], type=[Test.Data]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0304ReferenceOfCopiedInstanceEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using System.Runtime.InteropServices;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IService
+            {
+                void Run();
+            }
+
+            public readonly record struct ResourceGCHandle(int Id);
+
+            [GenerateDeepClone]
+            public unsafe partial class Data(IService service) : IDeepCloneable<Data>
+            {
+                private readonly Dictionary<int, int> map = [];
+
+                private readonly nint handle = 1;
+
+                private readonly nuint address = 1;
+
+                private readonly int* pointer = null;
+
+                private readonly delegate*<void> function = null;
+
+                private readonly OSPlatform platform = OSPlatform.Windows;
+
+                private readonly ResourceGCHandle resource;
+
+                [ShallowClone]
+                private readonly Dictionary<int, int> shared = [];
+
+                [IgnoreClone]
+                private readonly object gate = new();
+
+                private Data? parent;
+
+                public List<int> Items { get; } = [];
+
+                public int Total => map.Count + shared.Count + (int)handle + (parent is null ? 0 : 1) + gate.GetHashCode() + (int)address + (int)pointer + (function == null ? 0 : 1) + platform.GetHashCode() + resource.Id;
+
+                public void Run() => service.Run();
+
+                public void Attach(Data value) => parent = value;
+            }
+
+            [GenerateDeepClone]
+            public partial record DataRecord(int Id) : IDeepCloneable<DataRecord>
+            {
+                private readonly Dictionary<int, int> map = [];
+
+                public int Count => map.Count;
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial struct DataStruct : IDeepCloneable<DataStruct>
+            {
+                private fixed int values[4];
+
+                private Dictionary<int, int>? map;
+
+                public int this[int index]
+                {
+                    get => map is null ? 0 : values[index];
+                    set => map = new Dictionary<int, int> { [value] = value };
+                }
+            }
+
+            [GenerateDeepClone]
+            internal partial class RequiredData : IDeepCloneable<RequiredData>
+            {
+                internal required IService Service { get; init; }
+
+                internal required RequiredData? Parent;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0304 15 Member is not deep cloned, and its value is shared. member=[service], type=[Test.IService]",
+                "BTCC0304 17 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0304 19 Member is not deep cloned, and its value is shared. member=[handle], type=[nint]",
+                "BTCC0304 21 Member is not deep cloned, and its value is shared. member=[address], type=[nuint]",
+                "BTCC0304 23 Member is not deep cloned, and its value is shared. member=[pointer], type=[int*]",
+                "BTCC0304 25 Member is not deep cloned, and its value is shared. member=[function], type=[delegate*<void>]",
+                "BTCC0304 37 Member is not deep cloned, and its value is shared. member=[parent], type=[Test.Data?]",
+                "BTCC0304 51 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0304 61 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>?]",
+                "BTCC0304 73 Member is not deep cloned, and its value is shared. member=[Service], type=[Test.IService]",
+                "BTCC0304 75 Member is not deep cloned, and its value is shared. member=[Parent], type=[Test.RequiredData?]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Btcc0305NonPublicReferenceEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using System.Runtime.InteropServices;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public abstract class Base
+            {
+                private readonly Dictionary<int, int> baseMap = [];
+
+                private readonly List<Item> baseItems = [];
+
+                private readonly List<Item.Part> baseParts = [];
+
+                public Dictionary<int, int> PublicMap = [];
+
+                public Dictionary<int, int> SettableMap { get; set; } = [];
+
+                protected Uri? BaseTag { get; set; }
+
+                public int BaseTotal => baseMap.Count + baseItems.Count + baseParts.Count;
+
+                private sealed class Item
+                {
+                    public sealed class Part;
+                }
+            }
+
+            [GenerateDeepClone]
+            public abstract unsafe partial class Middle : Base, IDeepCloneable<Middle>
+            {
+                [IgnoreClone]
+                private readonly int* ignoredPointer = null;
+
+                private readonly object gate = new();
+
+                public int Hash => gate.GetHashCode() + (int)ignoredPointer;
+            }
+
+            [GenerateDeepClone]
+            public unsafe partial class Data : Middle, IDeepCloneable<Data>
+            {
+                private nint handle;
+
+                private GCHandle? pin;
+
+                private int* pointer;
+
+                private Data? parent;
+
+                private IDeepCloneable<Base>? child;
+
+                private readonly Uri link = new("http://localhost/");
+
+                [ShallowClone]
+                private readonly Uri shared = new("http://localhost/");
+
+                [IgnoreClone]
+                private readonly Uri ignored = new("http://localhost/");
+
+                private readonly Uri shown = new("http://localhost/");
+
+                public Uri Shown => shown;
+
+                public Data? Next;
+
+                public int* PublicPointer;
+
+                public delegate*<void> PublicFunction;
+
+                internal Uri? Internal { get; set; }
+
+                public string State => $"{handle}{pin}{(nint)pointer}{parent}{child}{link}{shared}{ignored}";
+
+                public void Fill()
+                {
+                    handle = 1;
+                    pin = default(GCHandle);
+                    pointer = (int*)1;
+                    parent = this;
+                    child = null;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0304 16 Member is not deep cloned, and its value is shared. member=[PublicMap], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0304 62 Member is not deep cloned, and its value is shared. member=[shown], type=[System.Uri]",
+                "BTCC0305 10 Member value is not cloned. member=[baseMap], type=[Test.Base]",
+                "BTCC0305 12 Member value is not cloned. member=[baseItems], type=[Test.Base]",
+                "BTCC0305 14 Member value is not cloned. member=[baseParts], type=[Test.Base]",
+                "BTCC0305 20 Member value is not cloned. member=[BaseTag], type=[Test.Base]",
+                "BTCC0305 36 Member value is not cloned. member=[gate], type=[Test.Middle]",
+                "BTCC0305 44 Member value is not cloned. member=[handle], type=[Test.Data]",
+                "BTCC0305 46 Member value is not cloned. member=[pin], type=[Test.Data]",
+                "BTCC0305 48 Member value is not cloned. member=[pointer], type=[Test.Data]",
+                "BTCC0305 50 Member value is not cloned. member=[parent], type=[Test.Data]",
+                "BTCC0305 52 Member value is not cloned. member=[child], type=[Test.Data]",
+                "BTCC0305 54 Member value is not cloned. member=[link], type=[Test.Data]",
+                "BTCC0305 66 Member value is not cloned. member=[Next], type=[Test.Data]",
+                "BTCC0305 68 Member value is not cloned. member=[PublicPointer], type=[Test.Data]",
+                "BTCC0305 70 Member value is not cloned. member=[PublicFunction], type=[Test.Data]",
+                "BTCC0305 72 Member value is not cloned. member=[Internal], type=[Test.Data]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Btcc0305ReferenceToRelatedTypeEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface INode : IDeepCloneable<INode>;
+
+            [GenerateDeepClone]
+            public partial class Element : IDeepCloneable<Element>;
+
+            [GenerateDeepClone]
+            public partial class Data : Element, INode, IDeepCloneable<Data>
+            {
+                private Element? owner;
+
+                private Leaf? leaf;
+
+                private INode? next;
+
+                private Other? other;
+
+                public string State => $"{owner}{leaf}{next}{other}";
+
+                public void Fill()
+                {
+                    owner = null;
+                    leaf = null;
+                    next = null;
+                    other = null;
+                }
+
+                INode IDeepCloneable<INode>.DeepClone() => DeepClone();
+            }
+
+            public class Leaf : Data, IDeepCloneable<Leaf>
+            {
+                Leaf IDeepCloneable<Leaf>.DeepClone() => this;
+            }
+
+            [GenerateDeepClone]
+            public partial class Other : IDeepCloneable<Other>;
+
+            [GenerateDeepClone]
+            public partial class Shape : IDeepCloneable<Shape>
+            {
+                private Circle? circle;
+
+                public bool IsEmpty => circle is null;
+
+                public void Fill() => circle = null;
+            }
+
+            [GenerateDeepClone]
+            public partial class Circle : Shape, IDeepCloneable<Circle>;
+
+            [GenerateDeepClone]
+            public partial class Holder<T> : IDeepCloneable<Holder<T>>
+                where T : Holder<T>, IDeepCloneable<T>
+            {
+                private T? item;
+
+                public bool IsEmpty => item is null;
+
+                public void Fill() => item = null;
+            }
+            """;
+
+        // Act
+        var diagnostics = GeneratorTestHelper.GetDiagnostics<DeepCloneGenerator>(source);
+
+        // Assert
+        Assert.Equal(
+            [
+                "BTCC0305 13 Member value is not cloned. member=[owner], type=[Test.Data]",
+                "BTCC0305 15 Member value is not cloned. member=[leaf], type=[Test.Data]",
+                "BTCC0305 17 Member value is not cloned. member=[next], type=[Test.Data]",
+                "BTCC0305 45 Member value is not cloned. member=[circle], type=[Test.Shape]",
+                "BTCC0305 59 Member value is not cloned. member=[item], type=[Test.Holder<T>]"
+            ],
+            diagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0306UnionEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial union Data(int, string) : IDeepCloneable<Data>;
+
+            [GenerateDeepClone]
+            public union NonPartial(int, string);
+            """;
+
+        // Act
+        var diagnostics = GeneratorTestHelper.GetDiagnosticsWithLanguageVersion<DeepCloneGenerator>(LanguageVersion.CSharp15, source);
+
+        // Assert
+        Assert.Equal(
+            [
+                "BTCC0306 6 [GenerateDeepClone] cannot be used on a union. type=[Data]",
+                "BTCC0306 9 [GenerateDeepClone] cannot be used on a union. type=[NonPartial]"
+            ],
+            diagnostics.Select(static x => Format(x)));
+    }
+
+    private static string Format(Diagnostic diagnostic) =>
+        $"{diagnostic.Id} {diagnostic.Location.GetLineSpan().StartLinePosition.Line + 1} {diagnostic.GetMessage(CultureInfo.InvariantCulture)}";
 
     // ------------------------------------------------------------
     // DelegateTo (04xx)

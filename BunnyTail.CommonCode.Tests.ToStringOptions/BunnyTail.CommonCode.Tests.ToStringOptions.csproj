@@ -31,7 +31,7 @@
     <CommonCodeGeneratorToStringAssign>:</CommonCodeGeneratorToStringAssign>
     <CommonCodeGeneratorToStringCollectionBracket>Angle</CommonCodeGeneratorToStringCollectionBracket>
     <CommonCodeGeneratorToStringCollectionInnerSpace>Space</CommonCodeGeneratorToStringCollectionInnerSpace>
-    <CommonCodeGeneratorToStringCollectionSeparator>;</CommonCodeGeneratorToStringCollectionSeparator>
+    <CommonCodeGeneratorToStringCollectionSeparator>;&#x2028;</CommonCodeGeneratorToStringCollectionSeparator>
     <CommonCodeGeneratorToStringCollectionLimit>2</CommonCodeGeneratorToStringCollectionLimit>
   </PropertyGroup>
 

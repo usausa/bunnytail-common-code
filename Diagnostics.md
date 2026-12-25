@@ -25,6 +25,7 @@
 | BTCC0201 | ❌ Error | `[GenerateEquality]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
 | BTCC0202 | ❌ Error | A property of a ref struct type cannot be compared | Mark the property with `[IgnoreEquality]` |
 | BTCC0203 | ❌ Error | Type has no public property to compare | Add a public property, or remove `[GenerateEquality]` |
+| BTCC0204 | ⚠️ Warning | `Equals(TBase)` of a base type is not virtual or is sealed, so it cannot be overridden (values compared as the base type ignore the properties of the derived type) | Make `Equals(TBase)` of the base type `virtual`, or rebuild a generated base type with the current version |
 
 ## DeepClone
 
@@ -33,7 +34,9 @@
 | BTCC0301 | ❌ Error | `[GenerateDeepClone]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
 | BTCC0302 | ❌ Error | `[GenerateDeepClone]` is used on a ref struct, which cannot implement `IDeepCloneable<T>` | Remove `[GenerateDeepClone]` |
 | BTCC0303 | ❌ Error | `[GenerateDeepClone]` type does not implement `IDeepCloneable<T>` | Implement `IDeepCloneable<T>` on the type |
-| BTCC0304 | ⚠️ Warning | Property type does not implement `IDeepCloneable<T>` whose `T` is assignable to the property (the value is copied shallow) | Implement `IDeepCloneable<T>` on the property type, or mark the property with `[ShallowClone]` |
+| BTCC0304 | ⚠️ Warning | Member type does not implement `IDeepCloneable<T>` whose `T` is assignable to the member, or the member can refer back to this type (the value is copied shallow) | Implement `IDeepCloneable<T>` on the member type, or mark the member with `[ShallowClone]` to share the value or `[IgnoreClone]` to leave it out. To clone a member that can refer back, mark the reference to this type instead |
+| BTCC0305 | ⚠️ Warning | Non-public member is a reference or a native handle that cannot be cloned, the member can refer back to this type, or its field cannot be found or written (the value is not cloned, and the clone keeps the value set by its constructor) | Mark the member with `[ShallowClone]` to share the value or `[IgnoreClone]` to leave it out, give the property a setter that the type can call, or suppress the warning when the value is not needed. To clone a member that can refer back, mark the reference to this type instead |
+| BTCC0306 | ❌ Error | `[GenerateDeepClone]` is used on a `union`, whose value cannot be deep cloned by the generated code | Remove `[GenerateDeepClone]`, and write `DeepClone` by hand if it is needed |
 
 ## DelegateTo
 

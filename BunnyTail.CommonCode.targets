@@ -30,14 +30,14 @@
   <Target Name="ComputeCommonCodeGeneratorToStringValues"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun">
     <PropertyGroup>
-      <_CommonCodeGeneratorToStringNullLiteral>$(CommonCodeGeneratorToStringNullLiteral.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringNullLiteral>
-      <_CommonCodeGeneratorToStringOpenBracket>$(CommonCodeGeneratorToStringOpenBracket.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringOpenBracket>
-      <_CommonCodeGeneratorToStringCloseBracket>$(CommonCodeGeneratorToStringCloseBracket.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringCloseBracket>
-      <_CommonCodeGeneratorToStringSeparator>$(CommonCodeGeneratorToStringSeparator.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringSeparator>
-      <_CommonCodeGeneratorToStringAssign>$(CommonCodeGeneratorToStringAssign.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringAssign>
-      <_CommonCodeGeneratorToStringCollectionOpenBracket>$(CommonCodeGeneratorToStringCollectionOpenBracket.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringCollectionOpenBracket>
-      <_CommonCodeGeneratorToStringCollectionCloseBracket>$(CommonCodeGeneratorToStringCollectionCloseBracket.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringCollectionCloseBracket>
-      <_CommonCodeGeneratorToStringCollectionSeparator>$(CommonCodeGeneratorToStringCollectionSeparator.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_CommonCodeGeneratorToStringCollectionSeparator>
+      <_CommonCodeGeneratorToStringNullLiteral>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringNullLiteral)'))</_CommonCodeGeneratorToStringNullLiteral>
+      <_CommonCodeGeneratorToStringOpenBracket>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringOpenBracket)'))</_CommonCodeGeneratorToStringOpenBracket>
+      <_CommonCodeGeneratorToStringCloseBracket>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringCloseBracket)'))</_CommonCodeGeneratorToStringCloseBracket>
+      <_CommonCodeGeneratorToStringSeparator>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringSeparator)'))</_CommonCodeGeneratorToStringSeparator>
+      <_CommonCodeGeneratorToStringAssign>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringAssign)'))</_CommonCodeGeneratorToStringAssign>
+      <_CommonCodeGeneratorToStringCollectionOpenBracket>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringCollectionOpenBracket)'))</_CommonCodeGeneratorToStringCollectionOpenBracket>
+      <_CommonCodeGeneratorToStringCollectionCloseBracket>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringCollectionCloseBracket)'))</_CommonCodeGeneratorToStringCollectionCloseBracket>
+      <_CommonCodeGeneratorToStringCollectionSeparator>$([MSBuild]::ConvertToBase64('$(CommonCodeGeneratorToStringCollectionSeparator)'))</_CommonCodeGeneratorToStringCollectionSeparator>
     </PropertyGroup>
   </Target>
 

@@ -150,6 +150,31 @@ public class CompareToTests
     }
 
     [Fact]
+    public void OperatorsWithNullMatchDefaultComparer()
+    {
+        // Arrange
+        CompareToPersonData?[] values =
+        [
+            null,
+            new() { LastName = "Adams", FirstName = "A" },
+            new() { LastName = "Zorn", FirstName = "Z" }
+        ];
+
+        // Act & Assert
+        foreach (var left in values)
+        {
+            foreach (var right in values)
+            {
+                var expected = Comparer<CompareToPersonData>.Default.Compare(left, right);
+                Assert.Equal(expected < 0, left < right);
+                Assert.Equal(expected <= 0, left <= right);
+                Assert.Equal(expected > 0, left > right);
+                Assert.Equal(expected >= 0, left >= right);
+            }
+        }
+    }
+
+    [Fact]
     public void WhenRecordFirstKeySameThenCompareBySecond()
     {
         // Arrange

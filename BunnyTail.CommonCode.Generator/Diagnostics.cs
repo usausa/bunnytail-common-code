@@ -107,6 +107,14 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
+    public static DiagnosticDescriptor EqualityBaseNotOverridable { get; } = new(
+        id: "BTCC0204",
+        title: "Equals not overridable in a base type",
+        messageFormat: "Equals of a base type cannot be overridden. type=[{0}], base=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     // DeepClone (03xx)
 
     public static DiagnosticDescriptor DeepCloneInvalidTypeDefinition { get; } = new(
@@ -136,13 +144,30 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor DeepClonePropertyMissingDeepClone { get; } = new(
+    public static DiagnosticDescriptor DeepCloneMemberShared { get; } = new(
         id: "BTCC0304",
-        title: "Property type is not deep cloneable",
-        messageFormat: "Property type is not IDeepCloneable<T>. property=[{0}], type=[{1}]",
+        title: "Member value shared",
+        messageFormat: "Member is not deep cloned, and its value is shared. member=[{0}], type=[{1}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
+
+    public static DiagnosticDescriptor DeepCloneMemberNotCloned { get; } = new(
+        id: "BTCC0305",
+        title: "Member value not cloned",
+        messageFormat: "Member value is not cloned. member=[{0}], type=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static DiagnosticDescriptor DeepCloneUnion { get; } = new(
+        id: "BTCC0306",
+        title: "GenerateDeepClone on a union",
+        messageFormat: "[GenerateDeepClone] cannot be used on a union. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
 
     // DelegateTo (04xx)
 

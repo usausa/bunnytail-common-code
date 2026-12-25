@@ -24,7 +24,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
     private const string OptionPrefix = "CommonCodeGeneratorToString";
 
-    private const string EscapedOptionPrefix = "_CommonCodeGeneratorToString";
+    private const string EncodedOptionPrefix = "_CommonCodeGeneratorToString";
 
     private const string EllipsisLiteral = "...";
 
@@ -61,9 +61,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         var optionProvider = context.AnalyzerConfigOptionsProvider
             .Select(static (provider, _) => GetOptions(provider));
 
-        context.RegisterSourceOutput(
-            optionProvider,
-            static (spc, option) => spc.ReportDiagnostics(option.Diagnostics));
+        context.ReportDiagnostics(optionProvider.SelectMany(static (option, _) => option.Diagnostics));
 
         var allowUnsafeProvider = context.CompilationProvider
             .Select(static (compilation, _) => compilation.Options is CSharpCompilationOptions { AllowUnsafe: true });
@@ -77,32 +75,26 @@ public sealed class ToStringGenerator : IIncrementalGenerator
                 static (node, _) => IsTypeSyntax(node),
                 static (context, _) => GetTypeModel(context))
             .Collect();
-        var treeProvider = context.ForAttributeWithMetadataNameSyntaxTrees(
-            GenerateAttributeName,
-            static (node, _) => IsTypeSyntax(node));
 
-        context.RegisterSourceOutput(
-            targetProvider.Combine(optionProvider).Combine(treeProvider),
-            static (spc, input) => spc.ReportDiagnostics(SelectDiagnostics(input.Left.Left, input.Left.Right.Value), input.Right));
+        context.ReportDiagnostics(targetProvider
+            .Combine(optionProvider)
+            .SelectMany(static (input, _) => SelectDiagnostics(input.Left, input.Right.Value)));
 
         var models = targetProvider
-            .SelectMany(static (x, _) => GeneratedTypes.SelectTypes(x))
+            .SelectMany(static (x, _) => GeneratedTypes.SelectTypes(x).Select(static y => y.Type))
             .WithTrackingName("Models")
             .Combine(generateOptionProvider);
-        context.RegisterImplementationSourceOutput(
+        context.RegisterSourceOutput(
             models,
             static (spc, pair) => Execute(spc, pair.Right, pair.Left));
     }
 
     private static bool IsTypeSyntax(SyntaxNode node) =>
-        node is ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax;
+        node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax;
 
-    private static IEnumerable<DiagnosticInfo> SelectDiagnostics(ImmutableArray<Result<TypeModel>> results, OptionModel options) =>
+    private static IEnumerable<DiagnosticInfo> SelectDiagnostics(ImmutableArray<Result<TargetModel>> results, OptionModel options) =>
         GeneratedTypes.SelectDiagnostics(results, "GenerateToString")
-            .Concat(results.SelectValue()
-                .SelectMany(static x => x.Members)
-                .Where(x => (x.RefStructDiagnostic is not null) && (!x.IsField || (options.Members == MemberKindOption.PropertyAndField)))
-                .Select(static x => x.RefStructDiagnostic!))
+            .Concat(options.Members == MemberKindOption.PropertyAndField ? results.SelectValue().SelectMany(static x => x.FieldDiagnostics) : [])
             .Distinct();
 
     // ------------------------------------------------------------
@@ -185,7 +177,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
     private static T GetEnumOption<T>(AnalyzerConfigOptions options, string name, T defaultValue, List<DiagnosticInfo> diagnostics)
         where T : struct, Enum
     {
-        var value = options.GetValue<string?>(OptionPrefix + name);
+        var value = options.GetBuildProperty<string?>(OptionPrefix + name);
         if (String.IsNullOrEmpty(value))
         {
             return defaultValue;
@@ -202,13 +194,13 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
     private static string GetStringOption(AnalyzerConfigOptions options, string name, string defaultValue)
     {
-        var value = Unquote(Unescape(options.GetValue<string?>(EscapedOptionPrefix + name)));
-        return String.IsNullOrEmpty(value) ? defaultValue : value!;
+        var value = Unquote(Trim(options.GetBase64BuildProperty(EncodedOptionPrefix + name) ?? string.Empty));
+        return value.Length > 0 ? value : defaultValue;
     }
 
     private static bool GetBoolOption(AnalyzerConfigOptions options, string name, bool defaultValue, List<DiagnosticInfo> diagnostics)
     {
-        var value = options.GetValue<string?>(OptionPrefix + name);
+        var value = options.GetBuildProperty<string?>(OptionPrefix + name);
         if (String.IsNullOrEmpty(value))
         {
             return defaultValue;
@@ -225,7 +217,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
     private static int GetIntOption(AnalyzerConfigOptions options, string name, int defaultValue, List<DiagnosticInfo> diagnostics)
     {
-        var value = options.GetValue<string?>(OptionPrefix + name);
+        var value = options.GetBuildProperty<string?>(OptionPrefix + name);
         if (String.IsNullOrEmpty(value))
         {
             return defaultValue;
@@ -241,13 +233,30 @@ public sealed class ToStringGenerator : IIncrementalGenerator
     }
 
     private static void AddInvalidValue(List<DiagnosticInfo> diagnostics, string name, string value) =>
-        diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidPropertyValue, (Location?)null, OptionPrefix + name, value));
+        diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidPropertyValue, null, OptionPrefix + name, value));
 
-    private static string? Unescape(string? value) =>
-        String.IsNullOrEmpty(value) ? value : Uri.UnescapeDataString(value);
+    private static string Trim(string value)
+    {
+        var start = 0;
+        var end = value.Length;
+        while ((start < end) && IsSpace(value[start]))
+        {
+            start++;
+        }
 
-    private static string? Unquote(string? value) =>
-        (value is not null) && (value.Length >= 2) && (value[0] == '"') && (value[value.Length - 1] == '"')
+        while ((start < end) && IsSpace(value[end - 1]))
+        {
+            end--;
+        }
+
+        return value.Substring(start, end - start);
+    }
+
+    private static bool IsSpace(char value) =>
+        Char.IsWhiteSpace(value) && (value is not ('\r' or '\n' or '\u0085' or '\u2028' or '\u2029'));
+
+    private static string Unquote(string value) =>
+        (value.Length >= 2) && (value[0] == '"') && (value[value.Length - 1] == '"')
             ? value.Substring(1, value.Length - 2)
             : value;
 
@@ -255,43 +264,46 @@ public sealed class ToStringGenerator : IIncrementalGenerator
     // Model
     // ------------------------------------------------------------
 
-    private static Result<TypeModel> GetTypeModel(GeneratorAttributeSyntaxContext context)
+    private static Result<TargetModel> GetTypeModel(GeneratorAttributeSyntaxContext context)
     {
         var syntax = (TypeDeclarationSyntax)context.TargetNode;
         var symbol = (INamedTypeSymbol)context.TargetSymbol;
 
-        if (!GeneratedTypes.IsExtendable(syntax, symbol))
+        if (!context.CanAddPartialDeclaration())
         {
-            return Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.InvalidTypeDefinition, syntax.Identifier.GetLocation(), symbol.Name));
+            return Results.Error<TargetModel>(new DiagnosticInfo(Diagnostics.InvalidTypeDefinition, syntax.Identifier.GetLocation(), symbol.Name));
         }
 
         if (FindSealedToString(symbol) is { } sealedType)
         {
-            return Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.ToStringSealed, syntax.Identifier.GetLocation(), symbol.Name, sealedType.Name));
+            return Results.Error<TargetModel>(new DiagnosticInfo(Diagnostics.ToStringSealed, syntax.Identifier.GetLocation(), symbol.Name, sealedType.Name));
         }
 
         var ns = String.IsNullOrEmpty(symbol.ContainingNamespace.Name) ? string.Empty : symbol.ContainingNamespace.ToDisplayString();
 
         var containingTypes = symbol.GetContainingTypes()
-            .Select(static x => new ContainingTypeModel(x.GetClassName(), x.GetDeclarationKeyword()))
+            .Select(static x => new ContainingTypeModel(x.GetDeclarationName(), x.GetDeclarationKeyword()))
             .ToArray();
 
         var diagnostics = new List<DiagnosticInfo>();
-        var members = CollectMembers(symbol, context.SemanticModel.Compilation, syntax.Identifier.GetLocation(), diagnostics);
+        var fieldDiagnostics = new List<DiagnosticInfo>();
+        var members = CollectMembers(symbol, context.SemanticModel.Compilation, syntax.Identifier.GetLocation(), diagnostics, fieldDiagnostics);
 
-        var className = symbol.GetClassName();
-        return new Result<TypeModel>(
-            new TypeModel(
-                ns,
-                new EquatableArray<ContainingTypeModel>(containingTypes),
-                className,
-                symbol.GetDeclarationKeyword(),
-                symbol.Name,
-                MakeFullName(symbol, ns),
-                new EquatableArray<string>(symbol.TypeParameters.Select(static x => x.Name)),
-                new EquatableArray<MemberModel>(members),
-                HintNameBuilder.Build(ns, [.. containingTypes.Select(static x => x.ClassName), className]),
-                symbol.ToDisplayString()),
+        var className = symbol.GetDeclarationName();
+        return new Result<TargetModel>(
+            new TargetModel(
+                new TypeModel(
+                    ns,
+                    new EquatableArray<ContainingTypeModel>(containingTypes),
+                    className,
+                    symbol.GetDeclarationKeyword(),
+                    symbol.Name,
+                    MakeFullName(symbol, ns),
+                    new EquatableArray<string>(symbol.TypeParameters.Select(static x => x.Name)),
+                    new EquatableArray<MemberModel>(members),
+                    HintNameBuilder.BuildFromType(symbol),
+                    symbol.ToDisplayString()),
+                new EquatableArray<DiagnosticInfo>(fieldDiagnostics)),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
 
@@ -311,7 +323,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         return null;
     }
 
-    private static List<MemberModel> CollectMembers(INamedTypeSymbol symbol, Compilation compilation, Location typeLocation, List<DiagnosticInfo> diagnostics)
+    private static List<MemberModel> CollectMembers(INamedTypeSymbol symbol, Compilation compilation, Location typeLocation, List<DiagnosticInfo> diagnostics, List<DiagnosticInfo> fieldDiagnostics)
     {
         // Base type members are output first, same as record
         var result = new List<MemberModel>();
@@ -330,16 +342,16 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
             if (member is IPropertySymbol property)
             {
-                if ((property.GetMethod is null) || !compilation.IsSymbolAccessibleWithin(property.GetMethod, symbol))
+                if (!MemberCollector.IsReadable(property, symbol, compilation))
                 {
                     continue;
                 }
 
-                result.Add(GetMemberModel(property, property.Type, false, typeLocation, diagnostics));
+                result.Add(GetMemberModel(property, property.Type, false, typeLocation, diagnostics, diagnostics));
             }
             else if (member is IFieldSymbol field)
             {
-                result.Add(GetMemberModel(field, field.Type, true, typeLocation, diagnostics));
+                result.Add(GetMemberModel(field, field.Type, true, typeLocation, diagnostics, fieldDiagnostics));
             }
         }
 
@@ -347,17 +359,17 @@ public sealed class ToStringGenerator : IIncrementalGenerator
     }
 
     private static bool HasIgnore(ISymbol symbol) =>
-        symbol.HasAttribute(IgnoreAttributeName);
+        MemberCollector.HasEffectiveAttribute(symbol, IgnoreAttributeName);
 
     private static AttributeData? GetFormatAttribute(ISymbol symbol) =>
-        symbol.FindAttribute(FormatAttributeName);
+        MemberCollector.FindEffectiveAttribute(symbol, FormatAttributeName);
 
     private static Location? GetSourceLocation(ISymbol symbol) =>
         symbol.Locations.FirstOrDefault(static x => x.IsInSource);
 
     private static void ReportFormatOnIgnored(List<DiagnosticInfo> diagnostics, ISymbol symbol)
     {
-        if (GetFormatAttribute(symbol) is null)
+        if (!symbol.HasAttribute(FormatAttributeName))
         {
             return;
         }
@@ -369,13 +381,15 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         }
     }
 
-    private static MemberModel GetMemberModel(ISymbol symbol, ITypeSymbol type, bool isField, Location typeLocation, List<DiagnosticInfo> diagnostics)
+    private static MemberModel GetMemberModel(ISymbol symbol, ITypeSymbol type, bool isField, Location typeLocation, List<DiagnosticInfo> diagnostics, List<DiagnosticInfo> refStructDiagnostics)
     {
         var (hasElements, isNullAssignable, isElementNullAssignable) = GetMemberType(type);
 
-        var refStructDiagnostic = type.IsRefLikeType && !IsCharSpan(type)
-            ? new DiagnosticInfo(Diagnostics.ToStringRefStructMember, GetSourceLocation(symbol) ?? typeLocation, symbol.Name, type.ToDisplayString())
-            : null;
+        var isRefStruct = type.IsRefLikeType && !IsCharSpan(type);
+        if (isRefStruct)
+        {
+            refStructDiagnostics.Add(new DiagnosticInfo(Diagnostics.ToStringRefStructMember, GetSourceLocation(symbol) ?? typeLocation, symbol.Name, type.ToDisplayString()));
+        }
 
         var format = default(string?);
         var maskPattern = default(string?);
@@ -415,7 +429,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
                 }
             }
 
-            var location = GetSourceLocation(symbol);
+            var location = GetSourceLocation(GetFormatDeclaration(symbol));
             if (location is not null)
             {
                 if ((maskChar != '\0') && !String.IsNullOrEmpty(maskPattern))
@@ -433,13 +447,24 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             symbol.Name,
             isField,
             hasElements,
+            hasElements ? CollectionTypes.GetAssignedCondition(type) : null,
             isNullAssignable,
             isElementNullAssignable,
             format,
             maxLength,
             maskChar,
             maskPattern,
-            refStructDiagnostic);
+            isRefStruct);
+    }
+
+    private static ISymbol GetFormatDeclaration(ISymbol symbol)
+    {
+        while (!symbol.HasAttribute(FormatAttributeName) && (symbol is IPropertySymbol { OverriddenProperty: { } overridden }))
+        {
+            symbol = overridden;
+        }
+
+        return symbol;
     }
 
     private static bool IsCharSpan(ITypeSymbol type) =>
@@ -483,7 +508,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
     {
         context.CancellationToken.ThrowIfCancellationRequested();
 
-        var builder = new SourceBuilder();
+        using var builder = new SourceBuilder();
         BuildSource(builder, options, type);
 
         context.AddSource(type.HintName, builder);
@@ -546,7 +571,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var member in type.Members)
         {
-            if ((member.IsField && (options.Members != MemberKindOption.PropertyAndField)) || (member.RefStructDiagnostic is not null))
+            if ((member.IsField && (options.Members != MemberKindOption.PropertyAndField)) || member.IsRefStruct)
             {
                 continue;
             }
@@ -792,13 +817,14 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
     private static void BuildAppendCollection(SourceBuilder builder, OptionModel options, MemberModel member)
     {
-        if (member.IsNullAssignable)
+        if (member.AssignedCondition is not null)
         {
             builder
                 .Indent()
                 .Append("if (this.")
                 .Append(CSharpIdentifier.Escape(member.Name))
-                .Append(" is not null)")
+                .Append(member.AssignedCondition)
+                .Append(")")
                 .NewLine();
             builder.BeginScope();
 
@@ -1295,13 +1321,14 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         string Name,
         bool IsField,
         bool HasElements,
+        string? AssignedCondition,
         bool IsNullAssignable,
         bool IsElementNullAssignable,
         string? Format,
         int MaxLength,
         char MaskChar,
         string? MaskPattern,
-        DiagnosticInfo? RefStructDiagnostic);
+        bool IsRefStruct);
 
     private sealed record TypeModel(
         string Namespace,
@@ -1314,4 +1341,13 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         EquatableArray<MemberModel> Members,
         string HintName,
         string DisplayName) : IGeneratedType;
+
+    private sealed record TargetModel(
+        TypeModel Type,
+        EquatableArray<DiagnosticInfo> FieldDiagnostics) : IGeneratedType
+    {
+        public string HintName => Type.HintName;
+
+        public string DisplayName => Type.DisplayName;
+    }
 }

@@ -39,31 +39,27 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                 static (node, _) => IsTypeSyntax(node),
                 static (ctx, _) => GetTypeModel(ctx))
             .Collect();
-        var treeProvider = context.ForAttributeWithMetadataNameSyntaxTrees(
-            GenerateAttributeName,
-            static (node, _) => IsTypeSyntax(node));
 
-        context.RegisterSourceOutput(
-            targetProvider.Combine(treeProvider),
-            static (spc, input) => spc.ReportDiagnostics(GeneratedTypes.SelectDiagnostics(input.Left, "GenerateDelegateTo").Distinct(), input.Right));
+        context.ReportDiagnostics(targetProvider
+            .SelectMany(static (x, _) => GeneratedTypes.SelectDiagnostics(x, "GenerateDelegateTo").Distinct()));
 
         var models = targetProvider
             .SelectMany(static (x, _) => GeneratedTypes.SelectTypes(x))
             .WithTrackingName("Models");
-        context.RegisterImplementationSourceOutput(
+        context.RegisterSourceOutput(
             models,
             static (spc, type) => Execute(spc, type));
     }
 
     private static bool IsTypeSyntax(SyntaxNode node) =>
-        node is ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax;
+        node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax;
 
     private static Result<TypeModel> GetTypeModel(GeneratorAttributeSyntaxContext context)
     {
         var syntax = (TypeDeclarationSyntax)context.TargetNode;
         var symbol = (INamedTypeSymbol)context.TargetSymbol;
 
-        if (!GeneratedTypes.IsExtendable(syntax, symbol))
+        if (!context.CanAddPartialDeclaration())
         {
             return Results.Error<TypeModel>(new DiagnosticInfo(Diagnostics.DelegateToInvalidTypeDefinition, syntax.Identifier.GetLocation(), symbol.Name));
         }
@@ -71,7 +67,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         var ns = String.IsNullOrEmpty(symbol.ContainingNamespace.Name) ? string.Empty : symbol.ContainingNamespace.ToDisplayString();
 
         var containingTypes = symbol.GetContainingTypes()
-            .Select(static x => new ContainingTypeModel(x.GetClassName(), x.GetDeclarationKeyword()))
+            .Select(static x => new ContainingTypeModel(x.GetDeclarationName(), x.GetDeclarationKeyword()))
             .ToArray();
 
         var compilation = context.SemanticModel.Compilation;
@@ -188,7 +184,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             return new Result<TypeModel>(default!, new EquatableArray<DiagnosticInfo>(diagnostics));
         }
 
-        var className = symbol.GetClassName();
+        var className = symbol.GetDeclarationName();
         return new Result<TypeModel>(
             new TypeModel(
                 ns,
@@ -196,7 +192,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                 className,
                 symbol.GetDeclarationKeyword(),
                 new EquatableArray<MemberModel>(members),
-                HintNameBuilder.Build(ns, [.. containingTypes.Select(static x => x.ClassName), className, "DelegateTo"]),
+                HintNameBuilder.BuildFromType(symbol, "DelegateTo"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
@@ -374,9 +370,9 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             .Append(')');
         lines.Add(header.ToString());
 
-        if (explicitInterface is null)
+        if ((explicitInterface is null) && (method.TypeParameters.GetConstraintClauses() is { Length: > 0 } constraints))
         {
-            lines.AddRange(RenderConstraints(method.TypeParameters).Select(static x => "    " + x));
+            lines.Add("   " + constraints);
         }
 
         var call = receiver + "." + CSharpIdentifier.Escape(method.Name) + RenderTypeParameters(method) +
@@ -482,47 +478,6 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
     private static string RenderTypeParameters(IMethodSymbol method) =>
         method.Arity > 0 ? "<" + String.Join(", ", method.TypeParameters.Select(static x => CSharpIdentifier.Escape(x.Name))) + ">" : string.Empty;
 
-    private static IEnumerable<string> RenderConstraints(ImmutableArray<ITypeParameterSymbol> typeParameters)
-    {
-        foreach (var typeParameter in typeParameters)
-        {
-            var constraints = new List<string>();
-            if (typeParameter.HasUnmanagedTypeConstraint)
-            {
-                constraints.Add("unmanaged");
-            }
-            else if (typeParameter.HasValueTypeConstraint)
-            {
-                constraints.Add("struct");
-            }
-            else if (typeParameter.HasReferenceTypeConstraint)
-            {
-                constraints.Add(typeParameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated ? "class?" : "class");
-            }
-            else if (typeParameter.HasNotNullConstraint)
-            {
-                constraints.Add("notnull");
-            }
-
-            constraints.AddRange(typeParameter.ConstraintTypes.Select(static x => x.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)));
-
-            if (typeParameter.HasConstructorConstraint)
-            {
-                constraints.Add("new()");
-            }
-
-            if (typeParameter.AllowsRefLikeType)
-            {
-                constraints.Add("allows ref struct");
-            }
-
-            if (constraints.Count > 0)
-            {
-                yield return "where " + CSharpIdentifier.Escape(typeParameter.Name) + " : " + String.Join(", ", constraints);
-            }
-        }
-    }
-
     private static string RenderParameter(IParameterSymbol parameter, bool withDefaultValue)
     {
         var buffer = new StringBuilder();
@@ -600,7 +555,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
     {
         context.CancellationToken.ThrowIfCancellationRequested();
 
-        var builder = new SourceBuilder();
+        using var builder = new SourceBuilder();
         BuildSource(builder, type);
 
         context.AddSource(type.HintName, builder);
