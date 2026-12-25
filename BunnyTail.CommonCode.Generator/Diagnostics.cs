@@ -78,6 +78,14 @@ internal static class Diagnostics
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    public static DiagnosticDescriptor ToStringFormatNotSupported { get; } = new(
+        id: "BTCC0108",
+        title: "Format not used by the member type",
+        messageFormat: "Member type does not implement IFormattable, and the format has no effect. member=[{0}], type=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     // Equality (02xx)
 
     public static DiagnosticDescriptor EqualityInvalidTypeDefinition { get; } = new(

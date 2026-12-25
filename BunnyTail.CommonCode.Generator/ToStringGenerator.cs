@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -442,6 +443,16 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             typeDiagnostics.Add(new DiagnosticInfo(Diagnostics.ToStringMemberNotWritable, GetSourceLocation(symbol) ?? typeLocation, symbol.Name, type.ToDisplayString()));
         }
 
+        var isFormattable = String.IsNullOrEmpty(format) || HasFormattableConversion(type, compilation);
+        if (!isFormattable && !CanBeExtended(type, compilation))
+        {
+            format = null;
+            if (isWritable && !hasElements)
+            {
+                ReportFormatOfDeclaredType(diagnostics, GetFormatDeclaration(symbol).OriginalDefinition, compilation);
+            }
+        }
+
         return new MemberModel(
             symbol.Name,
             isField,
@@ -450,6 +461,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             isNullAssignable,
             isElementNullAssignable,
             format,
+            isFormattable,
             maxLength,
             maskChar,
             maskPattern,
@@ -474,6 +486,40 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         (type is INamedTypeSymbol { TypeArguments.Length: 1 } named) &&
         (named.TypeArguments[0].SpecialType == SpecialType.System_Char) &&
         (type.HasFullyQualifiedMetadataName("System.Span`1") || type.HasFullyQualifiedMetadataName("System.ReadOnlySpan`1"));
+
+    private static bool HasFormattableConversion(ITypeSymbol type, Compilation compilation) =>
+        (compilation.GetTypeByMetadataName("System.IFormattable") is not { } formattable) ||
+        compilation.ClassifyCommonConversion(type.GetUnderlyingType(), formattable).Exists;
+
+    private static bool CanBeExtended(ITypeSymbol type, Compilation compilation)
+    {
+        for (var current = type.GetUnderlyingType(); current is not null; current = current.BaseType)
+        {
+            if ((current.TypeKind == TypeKind.Error) ||
+                (SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly) &&
+                 current.DeclaringSyntaxReferences.Any(static x => (x.GetSyntax() is TypeDeclarationSyntax syntax) && syntax.Modifiers.Any(SyntaxKind.PartialKeyword))))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void ReportFormatOfDeclaredType(List<DiagnosticInfo> diagnostics, ISymbol symbol, Compilation compilation)
+    {
+        var type = symbol is IPropertySymbol property ? property.Type : ((IFieldSymbol)symbol).Type;
+        if (HasFormattableConversion(type, compilation))
+        {
+            return;
+        }
+
+        var location = GetSourceLocation(symbol);
+        if (location is not null)
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.ToStringFormatNotSupported, location, symbol.Name, type.ToDisplayString()));
+        }
+    }
 
     private static (bool HasElements, bool IsNullAssignable, bool IsElementNullAssignable) GetMemberType(ITypeSymbol typeSymbol)
     {
@@ -1139,7 +1185,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         if (!String.IsNullOrEmpty(member.Format))
         {
             builder
-                .Append("this.")
+                .Append(member.IsFormattable ? "this." : "(object?)this.")
                 .Append(name)
                 .Append(" is global::System.IFormattable formattable ? formattable.ToString(\"")
                 .Append(EscapeString(member.Format!))
@@ -1330,6 +1376,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         bool IsNullAssignable,
         bool IsElementNullAssignable,
         string? Format,
+        bool IsFormattable,
         int MaxLength,
         char MaskChar,
         string? MaskPattern,

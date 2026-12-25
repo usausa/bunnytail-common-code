@@ -17,6 +17,7 @@
 | BTCC0105 | ⚠️ Warning | `[ToStringFormat]` has no effect because the member is excluded by `[IgnoreToString]` | Remove `[ToStringFormat]`, or remove `[IgnoreToString]` |
 | BTCC0106 | ⚠️ Warning | `MaskChar` has no effect because `MaskPattern` takes precedence | Remove `MaskChar`, or remove `MaskPattern` |
 | BTCC0107 | ⚠️ Warning | `[ToStringFormat]` has no effective setting | Set a format option, or remove the attribute |
+| BTCC0108 | ⚠️ Warning | The format of `[ToStringFormat]` has no effect because the member type does not implement `IFormattable` | Remove the format |
 
 ## Equality
 

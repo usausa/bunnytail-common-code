@@ -231,6 +231,7 @@ public class DiagnosticTests
             [GenerateToString]
             public ref partial struct Data
             {
+                [ToStringFormat("X2")]
                 public Span<int> Values { get; set; }
 
                 public ReadOnlySpan<char> Name { get; set; }
@@ -493,6 +494,206 @@ public class DiagnosticTests
         Assert.Contains(diagnostics, static x => x.Id == "BTCC0107");
     }
 
+    [Theory]
+    [InlineData("string")]
+    [InlineData("bool")]
+    [InlineData("bool?")]
+    [InlineData("(int, int)")]
+    [InlineData("System.Action")]
+    [InlineData("System.ReadOnlySpan<char>")]
+    [InlineData("Test.SealedType")]
+    [InlineData("Test.ValueType")]
+    [InlineData("Test.ValueType?")]
+    public void Btcc0108FormatOfTypeNotFormattableEmitsDiagnostic(string type)
+    {
+        // Arrange
+        var source =
+            $$"""
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public sealed class SealedType;
+
+            public struct ValueType;
+
+            [GenerateToString]
+            public ref partial struct Data
+            {
+                [ToStringFormat("X2")]
+                public {{type}} Value { get; set; }
+
+                [ToStringFormat("X2", MaskChar = '*', MaskPattern = "***#")]
+                public {{type}} Masked { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                $"BTCC0108 13 Member type does not implement IFormattable, and the format has no effect. member=[Value], type=[{type}]",
+                "BTCC0106 16 MaskChar is overridden by MaskPattern. member=[Masked]",
+                $"BTCC0108 16 Member type does not implement IFormattable, and the format has no effect. member=[Masked], type=[{type}]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+        Assert.DoesNotContain("X2", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("int", "this")]
+    [InlineData("int?", "this")]
+    [InlineData("System.DayOfWeek", "this")]
+    [InlineData("object", "this")]
+    [InlineData("System.IDisposable", "this")]
+    [InlineData("OpenType", "this")]
+    [InlineData("FormattableValue", "this")]
+    [InlineData("T", "this")]
+    [InlineData("T?", "this")]
+    [InlineData("ExtendedValue", "(object?)this")]
+    [InlineData("ExtendedValue?", "(object?)this")]
+    [InlineData("DerivedType", "(object?)this")]
+    [InlineData("Missing", "(object?)this")]
+    public void FormatOfTypeThatCanBeFormattableEmitsNoDiagnostic(string type, string receiver)
+    {
+        // Arrange
+        var source =
+            $$"""
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class OpenType;
+
+            public struct FormattableValue : System.IFormattable
+            {
+                public string ToString(string? format, System.IFormatProvider? provider) => string.Empty;
+            }
+
+            public partial struct ExtendedValue;
+
+            public partial class ExtendedType;
+
+            public sealed class DerivedType : ExtendedType;
+
+            [GenerateToString]
+            public ref partial struct Data<T>
+                where T : struct
+            {
+                [ToStringFormat("X2")]
+                public {{type}} Value { get; set; }
+
+                [ToStringFormat("X2", MaxLength = 1)]
+                public {{type}} Short { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Contains("handler.AppendFormatted(this.Value, \"X2\");", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Contains($"var value = {receiver}.Short is global::System.IFormattable formattable ? formattable.ToString(\"X2\", null)", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Btcc0108IsReportedByDeclaredTypeOfGenericBase()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Base<T>
+            {
+                [ToStringFormat("X2")]
+                public T Value { get; set; } = default!;
+
+                [ToStringFormat("X2")]
+                public (T, int) Pair { get; set; }
+            }
+
+            [GenerateToString]
+            public partial class Data : Base<string>;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Equal(
+            ["BTCC0108 11 Member type does not implement IFormattable, and the format has no effect. member=[Pair], type=[(T, int)]"],
+            result.Problems.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void Btcc0108PartialTypeOfOtherProjectEmitsDiagnostic()
+    {
+        // Arrange
+        const string librarySource =
+            """
+            namespace Library;
+
+            public partial struct Value;
+            """;
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public partial class Data
+            {
+                [ToStringFormat("X2", MaxLength = 1)]
+                public Library.Value Value { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafeLibrary<ToStringGenerator>(librarySource, source);
+
+        // Assert
+        Assert.Equal(["BTCC0108"], result.Problems.Select(static x => x.Id));
+    }
+
+    [Theory]
+    [InlineData("string[]")]
+    [InlineData("System.Collections.Generic.List<string>")]
+    [InlineData("System.Collections.Immutable.ImmutableArray<string>")]
+    public void FormatOfCollectionEmitsNoDiagnostic(string type)
+    {
+        // Arrange
+        var source =
+            $$"""
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public ref partial struct Data
+            {
+                [ToStringFormat("X2")]
+                public {{type}} Value { get; set; }
+
+                [ToStringFormat("X2", MaskChar = '*')]
+                public {{type}} Masked { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+    }
+
     [Fact]
     public void FormatOfOverriddenPropertyIsReportedAtItsDeclaration()
     {
@@ -516,6 +717,12 @@ public class DiagnosticTests
 
                 [ToStringFormat]
                 public virtual int None { get; set; }
+
+                [ToStringFormat("N2")]
+                public virtual string? Text { get; set; }
+
+                [ToStringFormat("N2")]
+                public virtual object? Covariant => null;
             }
 
             [GenerateToString]
@@ -530,6 +737,10 @@ public class DiagnosticTests
                 public override string? Both { get; set; }
 
                 public override int None { get; set; }
+
+                public override string? Text { get; set; }
+
+                public override string? Covariant => null;
             }
             """;
 
@@ -539,9 +750,10 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0105 27 Member is excluded by [IgnoreToString]. member=[Hidden]",
+                "BTCC0105 33 Member is excluded by [IgnoreToString]. member=[Hidden]",
                 "BTCC0106 14 MaskChar is overridden by MaskPattern. member=[Both]",
-                "BTCC0107 17 [ToStringFormat] has no effective setting. member=[None]"
+                "BTCC0107 17 [ToStringFormat] has no effective setting. member=[None]",
+                "BTCC0108 20 Member type does not implement IFormattable, and the format has no effect. member=[Text], type=[string?]"
             ],
             diagnostics.Select(static x => Format(x)));
     }

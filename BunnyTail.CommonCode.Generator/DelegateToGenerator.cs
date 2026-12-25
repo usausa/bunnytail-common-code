@@ -27,6 +27,9 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         "System.Diagnostics.CodeAnalysis.NotNullIfNotNullAttribute"
     ];
 
+    private static readonly SymbolDisplayFormat ConstraintFormat =
+        SymbolDisplayFormats.FullyQualifiedNullable.AddGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeConstraints);
+
     // ------------------------------------------------------------
     // Initialize
     // ------------------------------------------------------------
@@ -121,7 +124,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var target = "this." + CSharpIdentifier.Escape(member.Name);
+            var target = (member.IsStatic ? GetTypeName(symbol) + "." : "this.") + CSharpIdentifier.Escape(member.Name);
 
             foreach (var iface in interfaces.OrderByDescending(static x => x.AllInterfaces.Length))
             {
@@ -161,7 +164,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                     var modifier = (explicitInterface is null ? "public " : string.Empty) + (isSignatureUnsafe ? "unsafe " : string.Empty);
                     var lines = interfaceMember switch
                     {
-                        IMethodSymbol method => RenderMethod(method, modifier, explicitInterface, receiver, isUnsafe),
+                        IMethodSymbol method => RenderMethod(method, member.IsStatic ? GetTypeParameterNames(method, symbol) : null, modifier, explicitInterface, receiver, isUnsafe),
                         IPropertySymbol property => RenderProperty(property, modifier, explicitInterface, receiver, implementsInterface, isUnsafe),
                         IEventSymbol @event => RenderEvent(@event, modifier, explicitInterface, receiver, isUnsafe),
                         _ => null
@@ -201,6 +204,71 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                 HintNameBuilder.BuildFromType(symbol, "DelegateTo"),
                 symbol.ToDisplayString()),
             new EquatableArray<DiagnosticInfo>(diagnostics));
+    }
+
+    private static string GetTypeName(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            foreach (var parameter in current.TypeParameters)
+            {
+                if (HasTypeParameter(current.ContainingType, parameter.Name))
+                {
+                    return type.GetDeclarationName();
+                }
+            }
+        }
+
+        return type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable);
+    }
+
+    private static Dictionary<ISymbol, string>? GetTypeParameterNames(IMethodSymbol method, INamedTypeSymbol type)
+    {
+        var names = default(Dictionary<ISymbol, string>?);
+        foreach (var parameter in method.TypeParameters)
+        {
+            if (HasTypeParameter(type, parameter.Name))
+            {
+                names ??= new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
+                names.Add(parameter, GetUnusedName(parameter.Name, method, type, names));
+            }
+        }
+
+        return names;
+    }
+
+    private static string GetUnusedName(string baseName, IMethodSymbol method, INamedTypeSymbol type, Dictionary<ISymbol, string> names)
+    {
+        var index = 1;
+        while (IsUsed(baseName + index))
+        {
+            index++;
+        }
+
+        return baseName + index;
+
+        bool IsUsed(string name) =>
+            (name == method.Name) ||
+            HasTypeParameter(type, name) ||
+            names.ContainsValue(name) ||
+            method.TypeParameters.Any(x => x.Name == name) ||
+            method.Parameters.Any(x => x.Name == name);
+    }
+
+    private static bool HasTypeParameter(INamedTypeSymbol? type, string name)
+    {
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            foreach (var parameter in current.TypeParameters)
+            {
+                if (parameter.Name == name)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool ImplementsInterface(ITypeSymbol type, INamedTypeSymbol interfaceType)
@@ -359,14 +427,15 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
     // Member
     // ------------------------------------------------------------
 
-    private static List<string> RenderMethod(IMethodSymbol method, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
+    private static List<string> RenderMethod(IMethodSymbol method, Dictionary<ISymbol, string>? names, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
     {
         var lines = new List<string>();
         lines.AddRange(RenderAttributes(method.GetReturnTypeAttributes(), "return: "));
 
+        var typeParameters = RenderTypeParameters(method, names);
         var header = new StringBuilder(modifier)
             .Append(RenderRefKind(method.RefKind))
-            .Append(method.ReturnType.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))
+            .Append(RenderType(method.ReturnType, names))
             .Append(' ');
         if (explicitInterface is not null)
         {
@@ -375,18 +444,18 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
 
         header
             .Append(CSharpIdentifier.Escape(method.Name))
-            .Append(RenderTypeParameters(method))
-            .Append('(')
-            .Append(String.Join(", ", method.Parameters.Select(x => RenderParameter(x, explicitInterface is null))))
-            .Append(')');
+            .Append(typeParameters)
+            .Append('(');
+        AppendParameters(header, method.Parameters, names, explicitInterface is null);
+        header.Append(')');
         lines.Add(header.ToString());
 
-        if ((explicitInterface is null) && (method.TypeParameters.GetConstraintClauses() is { Length: > 0 } constraints))
+        if ((explicitInterface is null) && (RenderConstraints(method, names) is { Length: > 0 } constraints))
         {
             lines.Add("   " + constraints);
         }
 
-        var call = receiver + "." + CSharpIdentifier.Escape(method.Name) + RenderTypeParameters(method) +
+        var call = receiver + "." + CSharpIdentifier.Escape(method.Name) + typeParameters +
                    "(" + String.Join(", ", method.Parameters.Select(RenderArgument)) + ")";
         var statement = (method.ReturnsVoid ? string.Empty : method.RefKind == RefKind.None ? "return " : "return ref ") + call + ";";
         lines.Add("{");
@@ -418,7 +487,9 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         string access;
         if (property.IsIndexer)
         {
-            header.Append("this[").Append(String.Join(", ", property.Parameters.Select(x => RenderParameter(x, explicitInterface is null)))).Append(']');
+            header.Append("this[");
+            AppendParameters(header, property.Parameters, null, explicitInterface is null);
+            header.Append(']');
             access = receiver + "[" + String.Join(", ", property.Parameters.Select(RenderArgument)) + "]";
         }
         else
@@ -478,12 +549,52 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             _ => string.Empty
         };
 
-    private static string RenderTypeParameters(IMethodSymbol method) =>
-        method.Arity > 0 ? "<" + String.Join(", ", method.TypeParameters.Select(static x => CSharpIdentifier.Escape(x.Name))) + ">" : string.Empty;
-
-    private static string RenderParameter(IParameterSymbol parameter, bool withDefaultValue)
+    private static string RenderTypeParameters(IMethodSymbol method, Dictionary<ISymbol, string>? names)
     {
+        if (method.Arity == 0)
+        {
+            return string.Empty;
+        }
+
         var buffer = new StringBuilder();
+        foreach (var parameter in method.TypeParameters)
+        {
+            buffer
+                .Append(buffer.Length == 0 ? "<" : ", ")
+                .Append((names is not null) && names.TryGetValue(parameter, out var name) ? name : CSharpIdentifier.Escape(parameter.Name));
+        }
+
+        return buffer.Append('>').ToString();
+    }
+
+    private static string RenderConstraints(IMethodSymbol method, Dictionary<ISymbol, string>? names) =>
+        names is null
+            ? method.TypeParameters.GetConstraintClauses()
+            : RenderParts(method.ToDisplayParts(ConstraintFormat).SkipWhile(static x => x.ToString() != ">").Skip(1), names);
+
+    private static string RenderType(ITypeSymbol type, Dictionary<ISymbol, string>? names) =>
+        names is null
+            ? type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)
+            : RenderParts(type.ToDisplayParts(SymbolDisplayFormats.FullyQualifiedNullable), names);
+
+    private static string RenderParts(IEnumerable<SymbolDisplayPart> parts, Dictionary<ISymbol, string> names) =>
+        String.Concat(parts.Select(x => (x.Symbol is not null) && names.TryGetValue(x.Symbol, out var name) ? name : x.ToString()));
+
+    private static void AppendParameters(StringBuilder buffer, ImmutableArray<IParameterSymbol> parameters, Dictionary<ISymbol, string>? names, bool withDefaultValue)
+    {
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            if (i > 0)
+            {
+                buffer.Append(", ");
+            }
+
+            AppendParameter(buffer, parameters[i], names, withDefaultValue);
+        }
+    }
+
+    private static void AppendParameter(StringBuilder buffer, IParameterSymbol parameter, Dictionary<ISymbol, string>? names, bool withDefaultValue)
+    {
         foreach (var attribute in RenderAttributes(parameter.GetAttributes(), string.Empty))
         {
             buffer.Append(attribute).Append(' ');
@@ -508,16 +619,26 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             _ => string.Empty
         });
         buffer
-            .Append(parameter.Type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable))
+            .Append(RenderType(parameter.Type, names))
             .Append(' ')
             .Append(CSharpIdentifier.Escape(parameter.Name));
 
         if (withDefaultValue && parameter.HasExplicitDefaultValue)
         {
-            buffer.Append(" = ").Append(parameter.GetDefaultValueExpression() ?? "default");
+            buffer.Append(" = ").Append(RenderDefaultValue(parameter, names));
+        }
+    }
+
+    private static string RenderDefaultValue(IParameterSymbol parameter, Dictionary<ISymbol, string>? names)
+    {
+        if ((names is null) || (RenderType(parameter.Type, names) == RenderType(parameter.Type, null)))
+        {
+            return parameter.GetDefaultValueExpression() ?? "default";
         }
 
-        return buffer.ToString();
+        return parameter.ExplicitDefaultValue is { } value
+            ? "(" + RenderType(parameter.Type.GetUnderlyingType(), names) + ")(" + CSharpLiteral.FormatUntyped(value) + ")"
+            : "default!";
     }
 
     private static string RenderArgument(IParameterSymbol parameter) =>

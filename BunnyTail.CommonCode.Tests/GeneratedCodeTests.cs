@@ -492,6 +492,185 @@ public class GeneratedCodeTests
     }
 
     [Fact]
+    public void ToStringIgnoresFormatOfTypeNotFormattable()
+    {
+        // Arrange
+        const string source =
+            """
+            #pragma warning disable BTCC0108
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public ref partial struct Data
+            {
+                [ToStringFormat("X2")]
+                public string Name { get; set; }
+
+                [ToStringFormat("X2", MaxLength = 2)]
+                public string Short { get; set; }
+
+                [ToStringFormat("X2", MaxLength = 2)]
+                public bool Flag { get; set; }
+
+                [ToStringFormat("X2", MaskChar = '*')]
+                public bool? None { get; set; }
+
+                [ToStringFormat("X2", MaskPattern = "##**")]
+                public (int, int) Pair { get; set; }
+
+                [ToStringFormat("X2", MaskPattern = "**##")]
+                public int[] Values { get; set; }
+
+                [ToStringFormat("X2")]
+                public ReadOnlySpan<char> Text { get; set; }
+
+                [ToStringFormat("X2", MaxLength = 2)]
+                public Span<char> Buffer { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    new Data { Name = "abc", Short = "abc", Flag = true, Pair = (1, 2), Values = [1], Text = "abc", Buffer = new[] { 'a', 'b', 'c' } }.ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("Data { Name = abc, Short = ab, Flag = Tr, None = null, Pair = (1**, Values = **[], Text = abc, Buffer = ab }", result);
+    }
+
+    [Fact]
+    public void ToStringUsesFormatOfTypeParameter()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public partial class Data<T>
+                where T : struct
+            {
+                [ToStringFormat("X4")]
+                public T Value { get; set; }
+
+                [ToStringFormat("X4")]
+                public T? Nullable { get; set; }
+
+                [ToStringFormat("X4", MaxLength = 3)]
+                public T? Short { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    new Data<int> { Value = 255, Nullable = 255, Short = 255 } + "/" + new Data<bool> { Value = true, Nullable = true, Short = true };
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("Data<int> { Value = 00FF, Nullable = 00FF, Short = 00F }/Data<bool> { Value = True, Nullable = True, Short = Tru }", result);
+    }
+
+    [Fact]
+    public void ToStringUsesFormatOfTypeMadeFormattableByOtherGenerator()
+    {
+        // Arrange
+        const string otherSource =
+            """
+            #nullable enable
+            using System;
+
+            namespace Test;
+
+            partial struct Id : IFormattable
+            {
+                public string ToString(string? format, IFormatProvider? provider) => Value.ToString(format, provider);
+            }
+
+            partial class Code : IFormattable
+            {
+                public string ToString(string? format, IFormatProvider? provider) => Value.ToString(format, provider);
+            }
+
+            public sealed class Made : IFormattable
+            {
+                public string ToString(string? format, IFormatProvider? provider) => 5.ToString(format, provider);
+            }
+            """;
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public partial struct Id
+            {
+                public int Value { get; set; }
+            }
+
+            public partial class Code
+            {
+                public int Value { get; set; }
+            }
+
+            public sealed class SubCode : Code;
+
+            public partial struct Plain
+            {
+                public override string ToString() => "plain";
+            }
+
+            [GenerateToString]
+            public partial class Data
+            {
+                [ToStringFormat("D4")]
+                public Id Whole { get; set; } = new() { Value = 1 };
+
+                [ToStringFormat("D4", MaxLength = 3)]
+                public Id Short { get; set; } = new() { Value = 20 };
+
+                [ToStringFormat("D4", MaskPattern = "**##")]
+                public Id? Masked { get; set; } = new Id { Value = 3 };
+
+                [ToStringFormat("D4", MaxLength = 3)]
+                public Id? None { get; set; }
+
+                [ToStringFormat("D4", MaxLength = 3)]
+                public SubCode Derived { get; set; } = new() { Value = 40 };
+
+                [ToStringFormat("D4", MaxLength = 4)]
+                public Made Made { get; set; } = new();
+
+                [ToStringFormat("D4", MaxLength = 3)]
+                public Plain Plain { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run() => new Data().ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(otherSource, source);
+
+        // Assert
+        Assert.Equal("Data { Whole = 0001, Short = 002, Masked = **03, None = null, Derived = 004, Made = 0005, Plain = pla }", result);
+    }
+
+    [Fact]
     public void ToStringOfCyclicReferenceThrowsInsufficientExecutionStack()
     {
         // Arrange
@@ -5913,6 +6092,38 @@ public class GeneratedCodeTests
                 private readonly List<string> items = ["a", "b"];
             }
 
+            public interface ITable
+            {
+                object this[int row, int column = 1] { get; }
+
+                object Find(string name = "a");
+            }
+
+            public interface ITable<T> : ITable
+            {
+                new T this[int row, int column = 1] { get; }
+
+                new T Find(string name = "a");
+            }
+
+            public sealed class Table : ITable<string>
+            {
+                public string this[int row, int column = 1] => "s" + row + column;
+
+                object ITable.this[int row, int column] => "o" + row + column;
+
+                public string Find(string name = "a") => "s" + name;
+
+                object ITable.Find(string name) => "o" + name;
+            }
+
+            [GenerateDelegateTo]
+            public partial class TableFacade : ITable<string>
+            {
+                [DelegateTo]
+                private readonly Table inner = new();
+            }
+
             public static class Program
             {
                 public static string Run()
@@ -5927,7 +6138,10 @@ public class GeneratedCodeTests
                     }
 
                     var names = new Names();
-                    return counter.Current + "/" + enumerator.Current + "/" + String.Join(",", tags) + "/" + names[1] + names.Count;
+                    var table = new TableFacade();
+                    ITable untyped = table;
+                    return counter.Current + "/" + enumerator.Current + "/" + String.Join(",", tags) + "/" + names[1] + names.Count + "/" +
+                           table.Find() + table[2] + untyped.Find() + untyped[3];
                 }
             }
             """;
@@ -5936,7 +6150,7 @@ public class GeneratedCodeTests
         var result = GeneratorTestHelper.Execute(source);
 
         // Assert
-        Assert.Equal("1/1/a,b/b2", result);
+        Assert.Equal("1/1/a,b/b2/sas21oao31", result);
     }
 
     [Fact]
@@ -6144,6 +6358,274 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("base/core/manual/core", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsToStaticMembers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ICounter
+            {
+                event Action? Changed;
+
+                int Count { get; set; }
+
+                int Add(int counter);
+            }
+
+            public interface INamed
+            {
+                string Name { get; }
+            }
+
+            public sealed class Counter : ICounter
+            {
+                public event Action? Changed;
+
+                public int Count { get; set; }
+
+                public int Add(int counter)
+                {
+                    Count += counter;
+                    Changed?.Invoke();
+                    return Count;
+                }
+            }
+
+            public sealed class Named : INamed
+            {
+                string INamed.Name => "named";
+            }
+
+            public class Base
+            {
+                public string Facade => "base";
+            }
+
+            public partial class Outer<T>
+            {
+                [GenerateDelegateTo]
+                public partial class Facade : Base, ICounter, INamed, IComparable<string>
+                {
+                    [DelegateTo]
+                    private static readonly ICounter counter = new Counter();
+
+                    [DelegateTo]
+                    private static Named Inner { get; } = new();
+
+                    [DelegateTo(InterfaceType = typeof(IComparable<string>))]
+                    private const string Text = "b";
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var first = new Outer<int>.Facade();
+                    var second = new Outer<int>.Facade();
+                    var other = new Outer<string>.Facade();
+                    var raised = 0;
+                    Action handler = () => raised++;
+                    first.Changed += handler;
+                    var added = second.Add(2);
+                    second.Changed -= handler;
+                    second.Count++;
+                    return $"{added} {first.Add(0)} {raised} {other.Count} {other.Add(4)} {first.Count} {first.Name} {first.CompareTo("a")}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("2 3 1 0 4 3 named 1", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsToStaticMemberOfSameConstructedType()
+    {
+        // Arrange
+        const string source =
+            """
+            #pragma warning disable CS0693
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ICache
+            {
+                int Count { get; }
+
+                void Set<T>(string key, T value);
+            }
+
+            public sealed class Cache : ICache
+            {
+                private readonly Dictionary<string, object?> values = [];
+
+                public int Count => values.Count;
+
+                public void Set<T>(string key, T value) => values[key] = value;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Repository<T> : ICache
+                where T : notnull
+            {
+                [DelegateTo]
+                private static readonly ICache cache = new Cache();
+            }
+
+            public partial class Outer<T>
+            {
+                [GenerateDelegateTo]
+                public partial class Repository<TKey> : ICache
+                {
+                    [DelegateTo]
+                    private static readonly ICache cache = new Cache();
+                }
+
+                [GenerateDelegateTo]
+                public partial class Hiding<T> : ICache
+                {
+                    [DelegateTo]
+                    private static readonly ICache cache = new Cache();
+
+                    [GenerateDelegateTo]
+                    public partial class Nested : ICache
+                    {
+                        [DelegateTo]
+                        private static readonly ICache cache = new Cache();
+                    }
+                }
+            }
+
+            public static class Program
+            {
+                private static string Count(ICache target, params ICache[] others)
+                {
+                    target.Set("a", "x");
+                    var result = target.Count + ":";
+                    foreach (var other in others)
+                    {
+                        result += other.Count;
+                    }
+
+                    return result;
+                }
+
+                public static string Run() =>
+                    Count(new Repository<int>(), new Repository<string>()) + " " +
+                    Count(new Outer<int>.Repository<int>(), new Outer<string>.Repository<int>(), new Outer<int>.Repository<string>()) + " " +
+                    Count(new Outer<int>.Hiding<string>(), new Outer<string>.Hiding<string>(), new Outer<int>.Hiding<int>()) + " " +
+                    Count(new Outer<int>.Hiding<string>.Nested(), new Outer<string>.Hiding<string>.Nested(), new Outer<int>.Hiding<int>.Nested());
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("1:0 1:00 1:00 1:00", result);
+    }
+
+    [Fact]
+    public void DelegateToRenamesTypeParameterHidingThatOfType()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public sealed class Holder<T>
+            {
+                public enum Kind
+                {
+                    First,
+                    Second
+                }
+            }
+
+            public interface IMapper<TSource>
+            {
+                TSource Map<T, U>(T value, List<U> items)
+                    where T : IEnumerable<U>
+                    where U : struct, IComparable<U>;
+
+                string Text<T>(string value, T T2 = default!);
+
+                string T2<T>(T value = default, Holder<T>.Kind kind = Holder<T>.Kind.Second, int count = 3)
+                    where T : struct;
+
+                (T Value, T2 Other) Pair<T, T2>(T value, T2 other);
+
+                string Many<T, T1>(T T2, T1 T3, int T4, int T5, int T6, int T7, int T8, int T9, int T10);
+            }
+
+            public sealed class Mapper<TSource> : IMapper<TSource>
+            {
+                public TSource Map<T, U>(T value, List<U> items)
+                    where T : IEnumerable<U>
+                    where U : struct, IComparable<U>
+                {
+                    items.AddRange(value);
+                    return default!;
+                }
+
+                public string Text<T>(string value, T T2 = default!) => value + typeof(T).Name + (T2 is null);
+
+                public string T2<T>(T value = default, Holder<T>.Kind kind = Holder<T>.Kind.Second, int count = 3)
+                    where T : struct => $"{value}{kind}{count}";
+
+                public (T Value, T2 Other) Pair<T, T2>(T value, T2 other) => (value, other);
+
+                public string Many<T, T1>(T T2, T1 T3, int T4, int T5, int T6, int T7, int T8, int T9, int T10) => typeof(T).Name + typeof(T1).Name;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade<T, T1> : IMapper<T>
+            {
+                [DelegateTo]
+                private static readonly Mapper<T> mapper = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade<string, int>();
+                    var items = new List<int> { 1 };
+                    return (facade.Map(new[] { 2, 3 }, items) is null) + " " + items.Count + " " + facade.Text<Uri>("n") + " " + facade.T2<int>() + " " +
+                           facade.Pair(1, "a") + " " + facade.Many('a', 1, 4, 5, 6, 7, 8, 9, 10);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
+
+        // Assert
+        Assert.Equal("True 3 nUriTrue 0Second3 (1, a) CharInt32", result);
+        Assert.Contains("T Map<T2, U>(T2 value, global::System.Collections.Generic.List<U> items)", generated, StringComparison.Ordinal);
+        Assert.Contains("string Text<T3>(string value, T3 T2 = default!)", generated, StringComparison.Ordinal);
+        Assert.Contains("string T2<T3>(T3 value = default!, global::Test.Holder<T3>.Kind kind = (global::Test.Holder<T3>.Kind)(1), int count = 3)", generated, StringComparison.Ordinal);
+        Assert.Contains("(T3 Value, T2 Other) Pair<T3, T2>(T3 value, T2 other)", generated, StringComparison.Ordinal);
+        Assert.Contains("string Many<T11, T12>(T11 T2, T12 T3, ", generated, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------
