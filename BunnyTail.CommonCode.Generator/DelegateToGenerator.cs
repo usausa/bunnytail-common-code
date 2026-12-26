@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 using SourceGenerateHelper;
@@ -15,8 +16,9 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
 {
     private const string GenerateAttributeName = "BunnyTail.CommonCode.GenerateDelegateToAttribute";
     private const string DelegateToAttributeName = "BunnyTail.CommonCode.DelegateToAttribute";
+    private const string UnscopedRefAttributeName = "System.Diagnostics.CodeAnalysis.UnscopedRefAttribute";
 
-    private static readonly string[] NullableAttributeNames =
+    private static readonly string[] ContractAttributeNames =
     [
         "System.Diagnostics.CodeAnalysis.AllowNullAttribute",
         "System.Diagnostics.CodeAnalysis.DisallowNullAttribute",
@@ -24,8 +26,34 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         "System.Diagnostics.CodeAnalysis.NotNullAttribute",
         "System.Diagnostics.CodeAnalysis.MaybeNullWhenAttribute",
         "System.Diagnostics.CodeAnalysis.NotNullWhenAttribute",
-        "System.Diagnostics.CodeAnalysis.NotNullIfNotNullAttribute"
+        "System.Diagnostics.CodeAnalysis.NotNullIfNotNullAttribute",
+        "System.Diagnostics.CodeAnalysis.DoesNotReturnAttribute",
+        "System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembersAttribute",
+        "System.Diagnostics.CodeAnalysis.RequiresAssemblyFilesAttribute",
+        "System.Diagnostics.CodeAnalysis.RequiresDynamicCodeAttribute",
+        "System.Diagnostics.CodeAnalysis.RequiresUnreferencedCodeAttribute"
     ];
+
+    private static readonly string[] CallerAttributeNames =
+    [
+        "System.Diagnostics.CodeAnalysis.DoesNotReturnIfAttribute",
+        "System.Diagnostics.CodeAnalysis.MemberNotNullAttribute",
+        "System.Diagnostics.CodeAnalysis.MemberNotNullWhenAttribute",
+        "System.Runtime.CompilerServices.CallerArgumentExpressionAttribute",
+        "System.Runtime.CompilerServices.CallerFilePathAttribute",
+        "System.Runtime.CompilerServices.CallerLineNumberAttribute",
+        "System.Runtime.CompilerServices.CallerMemberNameAttribute",
+        "System.Runtime.CompilerServices.InterpolatedStringHandlerArgumentAttribute",
+        "System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute"
+    ];
+
+    private static readonly HashSet<string> ForwardedAttributeNames = new(
+        ContractAttributeNames
+            .Concat(CallerAttributeNames)
+            .Append(UnscopedRefAttributeName)
+            .Select(static x => x.Substring(x.LastIndexOf('.') + 1))
+            .SelectMany(static x => new[] { x, x.Substring(0, x.Length - "Attribute".Length) }),
+        StringComparer.Ordinal);
 
     private static readonly SymbolDisplayFormat ConstraintFormat =
         SymbolDisplayFormats.FullyQualifiedNullable.AddGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeConstraints);
@@ -164,8 +192,8 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                     var modifier = (explicitInterface is null ? "public " : string.Empty) + (isSignatureUnsafe ? "unsafe " : string.Empty);
                     var lines = interfaceMember switch
                     {
-                        IMethodSymbol method => RenderMethod(method, member.IsStatic ? GetTypeParameterNames(method, symbol) : null, modifier, explicitInterface, receiver, isUnsafe),
-                        IPropertySymbol property => RenderProperty(property, modifier, explicitInterface, receiver, implementsInterface, isUnsafe),
+                        IMethodSymbol method => RenderMethod(method, symbol, modifier, explicitInterface, receiver, isUnsafe),
+                        IPropertySymbol property => RenderProperty(property, symbol, modifier, explicitInterface, receiver, implementsInterface, isUnsafe),
                         IEventSymbol @event => RenderEvent(@event, modifier, explicitInterface, receiver, isUnsafe),
                         _ => null
                     };
@@ -222,10 +250,10 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         return type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable);
     }
 
-    private static Dictionary<ISymbol, string>? GetTypeParameterNames(IMethodSymbol method, INamedTypeSymbol type)
+    private static Dictionary<ISymbol, string>? GetTypeParameterNames(IMethodSymbol method, ImmutableArray<ITypeParameterSymbol> typeParameters, INamedTypeSymbol type)
     {
         var names = default(Dictionary<ISymbol, string>?);
-        foreach (var parameter in method.TypeParameters)
+        foreach (var parameter in typeParameters)
         {
             if (HasTypeParameter(type, parameter.Name))
             {
@@ -259,9 +287,9 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
     {
         for (var current = type; current is not null; current = current.ContainingType)
         {
-            foreach (var parameter in current.TypeParameters)
+            foreach (var argument in current.TypeArguments)
             {
-                if (parameter.Name == name)
+                if (argument.Name == name)
                 {
                     return true;
                 }
@@ -427,12 +455,24 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
     // Member
     // ------------------------------------------------------------
 
-    private static List<string> RenderMethod(IMethodSymbol method, Dictionary<ISymbol, string>? names, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
+    private static List<string> RenderMethod(IMethodSymbol method, INamedTypeSymbol type, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
     {
         var lines = new List<string>();
-        lines.AddRange(RenderAttributes(method.GetReturnTypeAttributes(), "return: "));
+        var isPublic = explicitInterface is null;
+        var declaration = GetDeclaration<MethodDeclarationSyntax>(method);
+        if (MayHaveForwardedAttribute(declaration?.AttributeLists))
+        {
+            AddAttributes(lines, method.GetAttributes(), isPublic, type.IsValueType);
+        }
 
-        var typeParameters = RenderTypeParameters(method, names);
+        if (MayHaveAttribute(declaration?.AttributeLists))
+        {
+            AddAttributes(lines, method.GetReturnTypeAttributes(), false, false, "return: ");
+        }
+
+        var typeParameters = method.TypeParameters;
+        var names = GetTypeParameterNames(method, typeParameters, type);
+        var typeParameterList = RenderTypeParameters(typeParameters, names);
         var header = new StringBuilder(modifier)
             .Append(RenderRefKind(method.RefKind))
             .Append(RenderType(method.ReturnType, names))
@@ -442,20 +482,19 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             header.Append(explicitInterface).Append('.');
         }
 
-        header
-            .Append(CSharpIdentifier.Escape(method.Name))
-            .Append(typeParameters)
-            .Append('(');
-        AppendParameters(header, method.Parameters, names, explicitInterface is null);
+        header.Append(CSharpIdentifier.Escape(method.Name));
+        AppendTypeParameters(header, typeParameters, names, declaration?.TypeParameterList);
+        header.Append('(');
+        AppendParameters(header, method.Parameters, names, isPublic, declaration?.ParameterList);
         header.Append(')');
         lines.Add(header.ToString());
 
-        if ((explicitInterface is null) && (RenderConstraints(method, names) is { Length: > 0 } constraints))
+        if (isPublic && (RenderConstraints(method, typeParameters, names) is { Length: > 0 } constraints))
         {
             lines.Add("   " + constraints);
         }
 
-        var call = receiver + "." + CSharpIdentifier.Escape(method.Name) + typeParameters +
+        var call = receiver + "." + CSharpIdentifier.Escape(method.Name) + typeParameterList +
                    "(" + String.Join(", ", method.Parameters.Select(RenderArgument)) + ")";
         var statement = (method.ReturnsVoid ? string.Empty : method.RefKind == RefKind.None ? "return " : "return ref ") + call + ";";
         lines.Add("{");
@@ -464,7 +503,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         return lines;
     }
 
-    private static List<string>? RenderProperty(IPropertySymbol property, string modifier, string? explicitInterface, string receiver, bool implementsInterface, bool isUnsafe)
+    private static List<string>? RenderProperty(IPropertySymbol property, INamedTypeSymbol type, string modifier, string? explicitInterface, string receiver, bool implementsInterface, bool isUnsafe)
     {
         var initOnly = property.SetMethod is { IsInitOnly: true };
         if ((initOnly && implementsInterface) || ((property.GetMethod is null) && initOnly))
@@ -473,7 +512,12 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         }
 
         var lines = new List<string>();
-        lines.AddRange(RenderAttributes(property.GetAttributes(), string.Empty));
+        var isPublic = explicitInterface is null;
+        var declaration = GetDeclaration<BasePropertyDeclarationSyntax>(property);
+        if (MayHaveAttribute(declaration?.AttributeLists))
+        {
+            AddAttributes(lines, property.GetAttributes(), isPublic, type.IsValueType);
+        }
 
         var header = new StringBuilder(modifier)
             .Append(RenderRefKind(property.RefKind))
@@ -488,7 +532,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         if (property.IsIndexer)
         {
             header.Append("this[");
-            AppendParameters(header, property.Parameters, null, explicitInterface is null);
+            AppendParameters(header, property.Parameters, null, isPublic, (declaration as IndexerDeclarationSyntax)?.ParameterList);
             header.Append(']');
             access = receiver + "[" + String.Join(", ", property.Parameters.Select(RenderArgument)) + "]";
         }
@@ -500,18 +544,36 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
 
         lines.Add(header.ToString());
         lines.Add("{");
+        var mayHaveAccessorAttribute = MayHaveForwardedAccessorAttribute(declaration);
         if (property.GetMethod is not null)
         {
-            lines.Add(RenderAccessor("get", "return ", (property.RefKind == RefKind.None ? string.Empty : "ref ") + access, isUnsafe));
+            lines.Add(RenderAccessor(RenderAccessorAttributes(property.GetMethod) + "get", "return ", (property.RefKind == RefKind.None ? string.Empty : "ref ") + access, isUnsafe));
         }
 
         if ((property.SetMethod is not null) && !initOnly)
         {
-            lines.Add(RenderAccessor("set", string.Empty, access + " = value", isUnsafe));
+            lines.Add(RenderAccessor(RenderAccessorAttributes(property.SetMethod) + "set", string.Empty, access + " = value", isUnsafe));
         }
 
         lines.Add("}");
         return lines;
+
+        string RenderAccessorAttributes(IMethodSymbol accessor)
+        {
+            var text = string.Empty;
+            if (mayHaveAccessorAttribute)
+            {
+                foreach (var attribute in accessor.GetAttributes())
+                {
+                    if ((RenderAttribute(attribute, isPublic, type.IsValueType) is { } line) && !lines.Contains(line))
+                    {
+                        text += line + " ";
+                    }
+                }
+            }
+
+            return text;
+        }
     }
 
     private static List<string> RenderEvent(IEventSymbol @event, string modifier, string? explicitInterface, string receiver, bool isUnsafe)
@@ -549,15 +611,15 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             _ => string.Empty
         };
 
-    private static string RenderTypeParameters(IMethodSymbol method, Dictionary<ISymbol, string>? names)
+    private static string RenderTypeParameters(ImmutableArray<ITypeParameterSymbol> typeParameters, Dictionary<ISymbol, string>? names)
     {
-        if (method.Arity == 0)
+        if (typeParameters.IsEmpty)
         {
             return string.Empty;
         }
 
         var buffer = new StringBuilder();
-        foreach (var parameter in method.TypeParameters)
+        foreach (var parameter in typeParameters)
         {
             buffer
                 .Append(buffer.Length == 0 ? "<" : ", ")
@@ -567,9 +629,9 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
         return buffer.Append('>').ToString();
     }
 
-    private static string RenderConstraints(IMethodSymbol method, Dictionary<ISymbol, string>? names) =>
+    private static string RenderConstraints(IMethodSymbol method, ImmutableArray<ITypeParameterSymbol> typeParameters, Dictionary<ISymbol, string>? names) =>
         names is null
-            ? method.TypeParameters.GetConstraintClauses()
+            ? typeParameters.GetConstraintClauses()
             : RenderParts(method.ToDisplayParts(ConstraintFormat).SkipWhile(static x => x.ToString() != ">").Skip(1), names);
 
     private static string RenderType(ITypeSymbol type, Dictionary<ISymbol, string>? names) =>
@@ -580,7 +642,26 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
     private static string RenderParts(IEnumerable<SymbolDisplayPart> parts, Dictionary<ISymbol, string> names) =>
         String.Concat(parts.Select(x => (x.Symbol is not null) && names.TryGetValue(x.Symbol, out var name) ? name : x.ToString()));
 
-    private static void AppendParameters(StringBuilder buffer, ImmutableArray<IParameterSymbol> parameters, Dictionary<ISymbol, string>? names, bool withDefaultValue)
+    private static void AppendTypeParameters(StringBuilder buffer, ImmutableArray<ITypeParameterSymbol> typeParameters, Dictionary<ISymbol, string>? names, TypeParameterListSyntax? list)
+    {
+        foreach (var parameter in typeParameters)
+        {
+            buffer.Append(parameter.Ordinal == 0 ? "<" : ", ");
+            if (MayHaveAttribute(list?.Parameters[parameter.Ordinal].AttributeLists))
+            {
+                AppendAttributes(buffer, parameter.GetAttributes(), false, false);
+            }
+
+            buffer.Append((names is not null) && names.TryGetValue(parameter, out var name) ? name : CSharpIdentifier.Escape(parameter.Name));
+        }
+
+        if (!typeParameters.IsEmpty)
+        {
+            buffer.Append('>');
+        }
+    }
+
+    private static void AppendParameters(StringBuilder buffer, ImmutableArray<IParameterSymbol> parameters, Dictionary<ISymbol, string>? names, bool isPublic, BaseParameterListSyntax? list)
     {
         for (var i = 0; i < parameters.Length; i++)
         {
@@ -589,25 +670,25 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
                 buffer.Append(", ");
             }
 
-            AppendParameter(buffer, parameters[i], names, withDefaultValue);
+            AppendParameter(buffer, parameters[i], names, isPublic, list?.Parameters[i].AttributeLists);
         }
     }
 
-    private static void AppendParameter(StringBuilder buffer, IParameterSymbol parameter, Dictionary<ISymbol, string>? names, bool withDefaultValue)
+    private static void AppendParameter(StringBuilder buffer, IParameterSymbol parameter, Dictionary<ISymbol, string>? names, bool isPublic, SyntaxList<AttributeListSyntax>? attributeLists)
     {
-        foreach (var attribute in RenderAttributes(parameter.GetAttributes(), string.Empty))
+        if (MayHaveAttribute(attributeLists))
         {
-            buffer.Append(attribute).Append(' ');
-        }
-
-        if ((parameter.ScopedKind != ScopedKind.None) && (parameter.RefKind != RefKind.Out))
-        {
-            buffer.Append("scoped ");
+            AppendAttributes(buffer, parameter.GetAttributes(), isPublic, true);
         }
 
         if (parameter.IsParams)
         {
             buffer.Append("params ");
+        }
+
+        if ((parameter.ScopedKind != ScopedKind.None) && (parameter.RefKind != RefKind.Out))
+        {
+            buffer.Append("scoped ");
         }
 
         buffer.Append(parameter.RefKind switch
@@ -623,7 +704,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             .Append(' ')
             .Append(CSharpIdentifier.Escape(parameter.Name));
 
-        if (withDefaultValue && parameter.HasExplicitDefaultValue)
+        if (isPublic && parameter.HasExplicitDefaultValue)
         {
             buffer.Append(" = ").Append(RenderDefaultValue(parameter, names));
         }
@@ -650,25 +731,115 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
             _ => string.Empty
         } + CSharpIdentifier.Escape(parameter.Name);
 
-    private static IEnumerable<string> RenderAttributes(ImmutableArray<AttributeData> attributes, string target)
+    private static T? GetDeclaration<T>(ISymbol member)
+        where T : MemberDeclarationSyntax
+    {
+        var references = member.DeclaringSyntaxReferences;
+        return (references.Length == 1) && (references[0].GetSyntax() is T syntax) && !syntax.Modifiers.Any(SyntaxKind.PartialKeyword) ? syntax : null;
+    }
+
+    private static bool MayHaveAttribute(SyntaxList<AttributeListSyntax>? lists) =>
+        lists is not { Count: 0 };
+
+    private static bool MayHaveForwardedAttribute(SyntaxList<AttributeListSyntax>? lists)
+    {
+        if (lists is null)
+        {
+            return true;
+        }
+
+        foreach (var list in lists.Value)
+        {
+            foreach (var attribute in list.Attributes)
+            {
+                if (ForwardedAttributeNames.Contains(attribute.Name.GetLastToken().ValueText))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MayHaveForwardedAccessorAttribute(BasePropertyDeclarationSyntax? declaration)
+    {
+        if (declaration is null)
+        {
+            return true;
+        }
+
+        if (declaration.AccessorList is { } list)
+        {
+            foreach (var accessor in list.Accessors)
+            {
+                if (MayHaveForwardedAttribute(accessor.AttributeLists))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void AddAttributes(List<string> lines, ImmutableArray<AttributeData> attributes, bool isPublic, bool allowsUnscopedRef, string target = "")
     {
         foreach (var attribute in attributes)
         {
-            var attributeClass = attribute.AttributeClass;
-            if ((attributeClass is null) || !NullableAttributeNames.Any(attributeClass.HasFullyQualifiedMetadataName))
+            if (RenderAttribute(attribute, isPublic, allowsUnscopedRef, target) is { } line)
             {
-                continue;
+                lines.Add(line);
             }
-
-            var arguments = attribute.ConstructorArguments.Select(static x => CSharpLiteral.Format(x.Value)).ToList();
-            if (arguments.Any(static x => x is null))
-            {
-                continue;
-            }
-
-            yield return "[" + target + attributeClass.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
-                         (arguments.Count > 0 ? "(" + String.Join(", ", arguments) + ")" : string.Empty) + "]";
         }
+    }
+
+    private static void AppendAttributes(StringBuilder buffer, ImmutableArray<AttributeData> attributes, bool isPublic, bool allowsUnscopedRef)
+    {
+        foreach (var attribute in attributes)
+        {
+            if (RenderAttribute(attribute, isPublic, allowsUnscopedRef) is { } text)
+            {
+                buffer.Append(text).Append(' ');
+            }
+        }
+    }
+
+    private static string? RenderAttribute(AttributeData attribute, bool isPublic, bool allowsUnscopedRef, string target = "")
+    {
+        if ((attribute.AttributeClass is not { } attributeClass) || (GetForwardedName(attributeClass, isPublic, allowsUnscopedRef) is not { } name))
+        {
+            return null;
+        }
+
+        var text = "[" + target + "global::" + name;
+        if (attribute.ConstructorArguments.IsEmpty && attribute.NamedArguments.IsEmpty)
+        {
+            return text + "]";
+        }
+
+        var arguments = attribute.ConstructorArguments
+            .SelectMany(static x => (x.Kind == TypedConstantKind.Array) && !x.IsNull ? x.Values : [x])
+            .Select(static x => x.ToCSharpExpression())
+            .Concat(attribute.NamedArguments.Select(static x => x.Value.ToCSharpExpression() is { } value ? x.Key + " = " + value : null))
+            .ToList();
+        return arguments.Contains(null) ? null : text + "(" + String.Join(", ", arguments) + ")]";
+    }
+
+    private static string? GetForwardedName(INamedTypeSymbol attributeClass, bool isPublic, bool allowsUnscopedRef)
+    {
+        if (!ForwardedAttributeNames.Contains(attributeClass.Name))
+        {
+            return null;
+        }
+
+        if (allowsUnscopedRef && attributeClass.HasFullyQualifiedMetadataName(UnscopedRefAttributeName))
+        {
+            return UnscopedRefAttributeName;
+        }
+
+        return ContractAttributeNames.FirstOrDefault(attributeClass.HasFullyQualifiedMetadataName) ??
+               (isPublic ? CallerAttributeNames.FirstOrDefault(attributeClass.HasFullyQualifiedMetadataName) : null);
     }
 
     // ------------------------------------------------------------
@@ -691,7 +862,7 @@ public sealed class DelegateToGenerator : IIncrementalGenerator
 
         builder.AutoGenerated();
         builder.EnableNullable();
-        builder.Disable("CS0612, CS0618");
+        builder.Disable("CS0612, CS0618, CS8763, CS8774, CS8776");
         builder.NewLine();
 
         if (!String.IsNullOrEmpty(type.Namespace))

@@ -5834,6 +5834,10 @@ public class GeneratedCodeTests
 
                 int Sum(params int[] values);
 
+                int Max(params ReadOnlySpan<int> values);
+
+                ReadOnlySpan<char> Skip(ReadOnlySpan<char> value, scoped ReadOnlySpan<char> prefix);
+
                 string Log(string message, int level = 0);
 
                 int Peek(ref readonly int value);
@@ -5855,6 +5859,10 @@ public class GeneratedCodeTests
                     where T : class, new() => new();
 
                 public int Sum(params int[] values) => values.Sum();
+
+                public int Max(params ReadOnlySpan<int> values) => values.ToArray().Max();
+
+                public ReadOnlySpan<char> Skip(ReadOnlySpan<char> value, scoped ReadOnlySpan<char> prefix) => value[prefix.Length..];
 
                 public string Log(string message, int level = 0) => message + ":" + level;
 
@@ -5884,7 +5892,8 @@ public class GeneratedCodeTests
                     facade.Raise();
                     var value = 5;
                     return (facade.Find(null) is null) + "/" + facade.TryGet("k", out var found) + found + "/" + facade.Create<List<int>>().Count + "/" +
-                           facade.Sum(1, 2, 3) + "/" + facade.Log("m") + "/" + facade.Peek(in value) + "/" + raised;
+                           facade.Sum(1, 2, 3) + "/" + facade.Max(4, 9, 7) + "/" + facade.Skip("-t", "-").ToString() + "/" +
+                           facade.Log("m") + "/" + facade.Peek(in value) + "/" + raised;
                 }
             }
             """;
@@ -5893,7 +5902,568 @@ public class GeneratedCodeTests
         var result = GeneratorTestHelper.Execute(source);
 
         // Assert
-        Assert.Equal("True/Truek/0/6/m:0/5/1", result);
+        Assert.Equal("True/Truek/0/6/9/t/m:0/5/1", result);
+    }
+
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.OtherFrameworkProject)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void DelegateToCopiesAttributesForCallersAndAnalyzers(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Runtime.CompilerServices;
+
+            namespace Library;
+
+            [AttributeUsage(AttributeTargets.All)]
+            public sealed class LabelAttribute(string name) : Attribute
+            {
+                public string Name => name;
+            }
+
+            [InterpolatedStringHandler]
+            public readonly struct LogHandler(int literalLength, int formattedCount, IContract contract, int level)
+            {
+                public int Length => literalLength + formattedCount + level + (contract.Count ?? 0);
+
+                public void AppendLiteral(string value)
+                {
+                }
+            }
+
+            public interface IContract
+            {
+                [Label("count")]
+                int? Count { get; }
+
+                void Write([CallerMemberName] string? member = null, [CallerFilePath] string? path = null, [CallerLineNumber] int line = 0);
+
+                void Check([DoesNotReturnIf(false)] bool condition, [CallerArgumentExpression(nameof(condition))] string? expression = null);
+
+                void Log(int level, [InterpolatedStringHandlerArgument("", nameof(level))] LogHandler handler);
+
+                [OverloadResolutionPriority(-1)]
+                void Log(int level, string message);
+
+                [Label("open"), MemberNotNull(nameof(Count))]
+                void Open();
+
+                [global::System.Diagnostics.CodeAnalysis.DoesNotReturn]
+                void Fail();
+
+                [RequiresUnreferencedCode("a \"b\"", Url = "https://example.com/")]
+                void Load();
+
+                [RequiresDynamicCodeAttribute("emit")]
+                void Emit();
+
+                [RequiresAssemblyFiles("file")]
+                void Locate();
+
+                [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.PublicFields)]
+                Type GetTarget();
+
+                void Create<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] T>();
+
+                [return: MaybeNull, NotNullIfNotNull(nameof(value))]
+                T Convert<T>([AllowNull] T value);
+
+                bool TryGet(string key, [MaybeNullWhen(false)] out string value, [NotNullWhen(true)] out string? text);
+
+                void Set([DisallowNull] string? value, [NotNull] ref string? other);
+
+                [MemberNotNullWhen(true, nameof(Count), nameof(Reader))]
+                bool IsOpen { get; }
+
+                bool IsClosed { [MemberNotNullWhen(false, nameof(Count))] get; }
+
+                object? Reader { [RequiresUnreferencedCode("read")] get; }
+
+                object? Writer { [RequiresUnreferencedCode("write"), RequiresDynamicCode("write")] set; }
+
+                int this[int index, [CallerMemberName] string? member = null] { get; }
+
+                int this[string key] { [RequiresDynamicCode("index")] get; }
+            }
+            """;
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Reflection;
+            using BunnyTail.CommonCode;
+            using Library;
+
+            namespace Test;
+
+            [GenerateDelegateTo]
+            public partial class Facade(IContract contract) : IContract
+            {
+                [DelegateTo]
+                private readonly IContract contract = contract;
+            }
+
+            public static class Program
+            {
+                private static IEnumerable<string> Describe(Type type)
+                {
+                    const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public;
+                    return type.GetProperties(flags).SelectMany(static x => Describe(x, x.GetCustomAttributesData()))
+                        .Concat(type.GetMethods(flags).SelectMany(static x => Describe(x, x.GetCustomAttributesData())
+                            .Concat(Describe(x, x.ReturnParameter.GetCustomAttributesData()))
+                            .Concat(x.GetParameters().SelectMany(p => Describe(x.Name + p, p.GetCustomAttributesData())))
+                            .Concat(x.GetGenericArguments().SelectMany(p => Describe(x.Name + p, p.GetCustomAttributesData())))));
+                }
+
+                private static IEnumerable<string> Describe(object member, IList<CustomAttributeData> attributes) =>
+                    attributes
+                        .Where(static x => x.AttributeType.Name is not ("NullableAttribute" or "NullableContextAttribute" or "OptionalAttribute"))
+                        .Select(x => member + ": " + x);
+
+                public static string Run()
+                {
+                    var expected = Describe(typeof(IContract)).ToList();
+                    var actual = Describe(typeof(Facade)).ToList();
+                    return String.Join(", ", expected.Except(actual)) + "/" + String.Join(", ", actual.Except(expected)) + "/" + actual.Count;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
+
+        // Assert
+        Assert.Equal("System.Nullable`1[System.Int32] Count: [Library.LabelAttribute(\"count\")], Void Open(): [Library.LabelAttribute(\"open\")]//31", result);
+    }
+
+    [Fact]
+    public void DelegateToGivesCallersSameResultAsInterface()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Runtime.CompilerServices;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [InterpolatedStringHandler]
+            public readonly struct LogHandler(int literalLength, int formattedCount, ILog log, int level)
+            {
+                public string Text => log.Name + level + literalLength + formattedCount;
+
+                public void AppendLiteral(string value)
+                {
+                }
+
+                public void AppendFormatted<T>(T value)
+                {
+                }
+            }
+
+            public interface ILog
+            {
+                string Name { get; }
+
+                string Write(string message, [CallerMemberName] string? member = null, [CallerFilePath] string? path = null, [CallerLineNumber] int line = 0);
+
+                string Check(bool condition, [CallerArgumentExpression(nameof(condition))] string? expression = null);
+
+                string Log(int level, [InterpolatedStringHandlerArgument("", nameof(level))] LogHandler handler);
+
+                [OverloadResolutionPriority(1)]
+                string Put(IEnumerable<int>? value);
+
+                string Put(IComparable? value);
+
+                string this[int index, [CallerMemberName] string? member = null] { get; }
+            }
+
+            public sealed class Log : ILog
+            {
+                public string Name => "log";
+
+                public string Write(string message, string? member = null, string? path = null, int line = 0) => message + member + (path is null) + line;
+
+                public string Check(bool condition, string? expression = null) => expression + condition;
+
+                string ILog.Log(int level, LogHandler handler) => handler.Text;
+
+                public string Put(IEnumerable<int>? value) => "sequence";
+
+                public string Put(IComparable? value) => "comparable";
+
+                public string this[int index, string? member = null] => member + index;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : ILog
+            {
+                [DelegateTo]
+                private readonly ILog log = new Log();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    ILog log = facade;
+                    var size = 3;
+                    string[] expected = [log.Write("a"), log.Check(size > 2), log.Log(1, $"b{size}c"), log.Put(null), log[4]]; string[] actual = [facade.Write("a"), facade.Check(size > 2), facade.Log(1, $"b{size}c"), facade.Put(null), facade[4]];
+                    return String.Join(" ", actual[1..]) + " " + actual.AsSpan().SequenceEqual(expected);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("size > 2True log121 sequence Run4 True", result);
+    }
+
+    [Fact]
+    public void DelegateToKeepsNullStateOfCallers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IResult
+            {
+                [MemberNotNullWhen(true, nameof(Value))]
+                [MemberNotNullWhen(false, nameof(Error), nameof(Detail))]
+                bool IsSuccess { get; }
+
+                string? Value { get; }
+
+                string? Error { get; }
+
+                string? Detail { get; }
+
+                [MemberNotNull(nameof(Error))]
+                void Reject();
+
+                [MemberNotNull((string[])null!)]
+                void Accept();
+
+                [DoesNotReturn]
+                void Throw();
+
+                void Assert([DoesNotReturnIf(false)] bool condition);
+            }
+
+            public sealed class Failure : IResult
+            {
+                [MemberNotNullWhen(true, nameof(Value))]
+                [MemberNotNullWhen(false, nameof(Error), nameof(Detail))]
+                public bool IsSuccess => false;
+
+                public string? Value => null;
+
+                public string Error => "error";
+
+                public string Detail => "detail";
+
+                public void Reject()
+                {
+                }
+
+                public void Accept()
+                {
+                }
+
+            #pragma warning disable CS8770
+                public void Throw() => throw new InvalidOperationException();
+            #pragma warning restore CS8770
+
+                public void Assert(bool condition)
+                {
+                    if (!condition)
+                    {
+                        throw new InvalidOperationException();
+                    }
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IResult
+            {
+                [DelegateTo]
+                private readonly Failure result = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class Explicit : IResult
+            {
+                [DelegateTo]
+                private readonly Failure result = new();
+
+                string? IResult.Value => "explicit";
+
+                string? IResult.Error => "explicit";
+            }
+
+            public static class Program
+            {
+                private static int GetLength(Facade facade) => facade.IsSuccess ? facade.Value.Length : facade.Error.Length + facade.Detail.Length;
+
+                private static int GetErrorLength(Facade facade)
+                {
+                    facade.Reject();
+                    return facade.Error.Length;
+                }
+
+                private static int GetLengthOrThrow(Facade facade, string? value)
+                {
+                    if (value is null)
+                    {
+                        facade.Throw();
+                    }
+
+                    return value.Length;
+                }
+
+                private static int GetLengthOrAssert(Facade facade, string? value)
+                {
+                    facade.Assert(value is not null);
+                    return value.Length;
+                }
+
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    facade.Accept();
+                    return $"{GetLength(facade)} {GetErrorLength(facade)} {GetLengthOrThrow(facade, "a")} {GetLengthOrAssert(facade, "ab")} {((IResult)new Explicit()).Value}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("11 5 1 2 explicit", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsUnscopedRef()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IBuffer
+            {
+                [UnscopedRef]
+                ref int Current();
+
+                [UnscopedRef]
+                ref int Value { get; }
+
+                ref int this[int index] { [UnscopedRef] get; }
+
+                ReadOnlySpan<int> Get([UnscopedRef] out int value);
+            }
+
+            public struct Buffer : IBuffer
+            {
+                private int current;
+
+                [UnscopedRef]
+                public ref int Current() => ref current;
+
+                [UnscopedRef]
+                public ref int Value => ref current;
+
+                public ref int this[int index]
+                {
+                    [UnscopedRef]
+                    get => ref current;
+                }
+
+                public ReadOnlySpan<int> Get([UnscopedRef] out int value)
+                {
+                    value = 3;
+                    return new ReadOnlySpan<int>(in value);
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial struct StructFacade : IBuffer
+            {
+                [DelegateTo]
+                private Buffer buffer;
+            }
+
+            [GenerateDelegateTo]
+            public partial class ClassFacade : IBuffer
+            {
+                [DelegateTo]
+                private Buffer buffer;
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var first = new StructFacade();
+                    first.Current() = 1;
+                    first.Value++;
+                    first[0]++;
+                    var second = new ClassFacade();
+                    second.Current() = 5;
+                    second.Value++;
+                    second[0]++;
+                    return $"{first.Current()} {first.Get(out _)[0]} {second.Current()} {second.Get(out _)[0]}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("3 3 7 3", result);
+    }
+
+    [Fact]
+    public void DelegateToOmitsAttributesForCallersInExplicitImplementation()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Linq;
+            using System.Reflection;
+            using System.Runtime.CompilerServices;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IFinder
+            {
+                [OverloadResolutionPriority(1)]
+                [RequiresUnreferencedCode("find")]
+                object Find([CallerMemberName] string? name = null);
+
+                [OverloadResolutionPriority(1)]
+                object this[int index, [CallerMemberName] string? member = null] { [DoesNotReturn] get; }
+            }
+
+            public interface IFinder<out T> : IFinder
+            {
+                new T Find(string? name = null);
+
+                new T this[int index, string? member = null] { get; }
+            }
+
+            public sealed class Finder : IFinder<string>
+            {
+                public string Find(string? name = null) => "s" + name;
+
+                [RequiresUnreferencedCode("find")]
+                object IFinder.Find(string? name) => "o" + name;
+
+                public string this[int index, string? member = null] => "s" + index;
+
+                object IFinder.this[int index, string? member]
+                {
+                    [DoesNotReturn]
+                    get => throw new InvalidOperationException();
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IFinder<string>
+            {
+                [DelegateTo]
+                private readonly IFinder<string> finder = new Finder();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    var method = typeof(Facade).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic).Single(static x => x.Name.EndsWith(".Find", StringComparison.Ordinal));
+                    return facade.Find("a") + " " + ((IFinder)facade).Find() + " " + facade[1] + " " + method.GetCustomAttribute<RequiresUnreferencedCodeAttribute>()!.Message;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("sa oRun s1 find", result);
+    }
+
+    [Fact]
+    public void DelegateToCopiesAttributesOfPartialMember()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Diagnostics.CodeAnalysis;
+            using System.Reflection;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public partial interface ILoader
+            {
+                public virtual partial string Load(string name);
+            }
+
+            public partial interface ILoader
+            {
+                [RequiresUnreferencedCode("load")]
+                public virtual partial string Load(string name) => "loaded " + name;
+            }
+
+            public sealed class Loader : ILoader;
+
+            [GenerateDelegateTo]
+            public partial class Facade : ILoader
+            {
+                [DelegateTo]
+                private readonly ILoader loader = new Loader();
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    new Facade().Load("a") + " " + typeof(Facade).GetMethod("Load")!.GetCustomAttribute<RequiresUnreferencedCodeAttribute>()!.Message;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("loaded a load", result);
     }
 
     [Fact]
@@ -6539,12 +7109,14 @@ public class GeneratedCodeTests
         Assert.Equal("1:0 1:00 1:00 1:00", result);
     }
 
-    [Fact]
-    public void DelegateToRenamesTypeParameterHidingThatOfType()
+    [Theory]
+    [InlineData("private static readonly")]
+    [InlineData("private readonly")]
+    public void DelegateToRenamesTypeParameterHidingThatOfType(string modifiers)
     {
         // Arrange
-        const string source =
-            """
+        var source =
+            $$"""
             using System;
             using System.Collections.Generic;
             using BunnyTail.CommonCode;
@@ -6600,7 +7172,7 @@ public class GeneratedCodeTests
             public partial class Facade<T, T1> : IMapper<T>
             {
                 [DelegateTo]
-                private static readonly Mapper<T> mapper = new();
+                {{modifiers}} Mapper<T> mapper = new();
             }
 
             public static class Program
@@ -6626,6 +7198,59 @@ public class GeneratedCodeTests
         Assert.Contains("string T2<T3>(T3 value = default!, global::Test.Holder<T3>.Kind kind = (global::Test.Holder<T3>.Kind)(1), int count = 3)", generated, StringComparison.Ordinal);
         Assert.Contains("(T3 Value, T2 Other) Pair<T3, T2>(T3 value, T2 other)", generated, StringComparison.Ordinal);
         Assert.Contains("string Many<T11, T12>(T11 T2, T12 T3, ", generated, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("private static readonly")]
+    [InlineData("private readonly")]
+    public void DelegateToCastsToInterfaceOfSameConstructedType(string modifiers)
+    {
+        // Arrange
+        var source =
+            $$"""
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ITagged<TItem>
+            {
+                string Describe<T>();
+            }
+
+            public sealed class Tagged<TItem> : ITagged<TItem>
+            {
+                string ITagged<TItem>.Describe<T>() => typeof(TItem).Name + "/" + typeof(T).Name;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Repository<T> : ITagged<T>
+            {
+                [DelegateTo]
+                {{modifiers}} Tagged<T> tagged = new();
+            }
+
+            public partial class Outer<T>
+            {
+                [GenerateDelegateTo]
+                public partial class Repository : ITagged<T>
+                {
+                    [DelegateTo]
+                    {{modifiers}} Tagged<T> tagged = new();
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    new Repository<int>().Describe<string>() + " " + new Outer<int>.Repository().Describe<string>();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("Int32/String Int32/String", result);
     }
 
     // ------------------------------------------------------------
