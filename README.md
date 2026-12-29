@@ -67,6 +67,7 @@ The format is configured with MSBuild properties named `CommonCodeGeneratorToStr
 | `CollectionOpenBracket` / `CollectionCloseBracket` | any string | — |
 | `CollectionInnerSpace` | `None` / `Space` | `None` |
 | `CollectionSeparator` | any string | `", "` |
+| `SkipLocalsInit` | `true` / `false`, `true` also sets `AllowUnsafeBlocks` | `true` |
 
 Wrap a string value in double quotes to keep surrounding whitespace, which MSBuild otherwise trims.
 
@@ -184,7 +185,7 @@ A value not longer than the kept length is written as the mask text only.
 | `[ToStringFormat(MaskPattern = "####****####", MaxLength = 8)]` | `4111111111111111` | — | `4111****1111` | `4111****` |
 | `[ToStringFormat("000000", MaxLength = 3)]` | `7` | `000007` | — | `000` |
 
-Masking overrides collection expansion, and an expanded collection is limited by `CollectionLimit` instead of `MaxLength`. A `null` value follows the `Null` setting and is neither masked nor truncated.
+Masking overrides collection expansion. `Format` is not applied to an expanded collection, which is limited by `CollectionLimit` instead of `MaxLength`. A `null` value follows the `Null` setting and is neither masked nor truncated.
 
 ## Equality
 
@@ -299,10 +300,10 @@ public partial class AuthorData : IDeepCloneable<AuthorData>
 
 | Type | Strategy |
 |---|---|
-| Value type / `string` | Direct copy |
 | `IDeepCloneable<T>` whose `T` is assignable to the property | `.DeepClone()` |
-| Array | `Array.Clone()` |
-| `List<T>` | `new List<T>(original)` |
+| Other value type / `string` | Direct copy |
+| Array | New array with the same elements |
+| `List<T>` | New list with the same elements |
 | Other reference | Shallow (with `[ShallowClone]`) |
 
 ### Result

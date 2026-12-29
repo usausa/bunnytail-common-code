@@ -55,4 +55,4 @@
 |---|---|---|---|
 | BTCC0501 | ❌ Error | `[GenerateCompareTo]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
 | BTCC0502 | ❌ Error | Key type is a struct, a sealed class or an array that implements neither `IComparable<T>` nor `IComparable`, or a ref struct, a pointer or a type parameter with `allows ref struct`, so `Comparer<T>.Default` cannot compare it (it throws at run time) | Implement `IComparable<T>` on the key type, or use another key |
-| BTCC0503 | ❌ Error | Type has no property marked with `[CompareKey]` | Mark at least one property with `[CompareKey]` |
+| BTCC0503 | ❌ Error | Type has no public property or field marked with `[CompareKey]` | Mark at least one public property or field with `[CompareKey]` |

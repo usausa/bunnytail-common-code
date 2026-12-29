@@ -244,8 +244,8 @@ internal static class Diagnostics
 
     public static DiagnosticDescriptor CompareToNoKeys { get; } = new(
         id: "BTCC0503",
-        title: "No [CompareKey] properties found",
-        messageFormat: "No property has [CompareKey]. type=[{0}]",
+        title: "No [CompareKey] members found",
+        messageFormat: "No public property or field has [CompareKey]. type=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
