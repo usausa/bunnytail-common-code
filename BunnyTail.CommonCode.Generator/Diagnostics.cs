@@ -177,6 +177,14 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
+    public static DiagnosticDescriptor DeepCloneElementsNotCloned { get; } = new(
+        id: "BTCC0307",
+        title: "Elements of the base type not cloned",
+        messageFormat: "Elements held by the base type are not cloned. type=[{0}], base=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     // DelegateTo (04xx)
 
     public static DiagnosticDescriptor DelegateToInvalidTypeDefinition { get; } = new(
@@ -205,6 +213,14 @@ internal static class Diagnostics
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
+
+    public static DiagnosticDescriptor DelegateToSharedInterface { get; } = new(
+        id: "BTCC0404",
+        title: "Interface delegated to multiple members",
+        messageFormat: "Interface is delegated only to the first member. type=[{0}], interface=[{1}], member=[{2}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 
     // CompareTo (05xx)
 

@@ -57,11 +57,12 @@ public sealed class CompareToGenerator : IIncrementalGenerator
             .Select(static x => new ContainingTypeModel(x.GetDeclarationName(), x.GetDeclarationKeyword()))
             .ToArray();
 
-        var generateOperators = GetBoolArg(context.Attributes[0], nameof(TypeModel.GenerateOperators)) ?? true;
+        var generateOperators = !context.Attributes[0].TryGetNamedArgument<bool>(nameof(TypeModel.GenerateOperators), out var generates) || generates;
 
         var compilation = context.SemanticModel.Compilation;
         var keys = new List<(int Order, string Name, string TypeName)>();
         var diagnostics = new List<DiagnosticInfo>();
+        var usings = default(List<UsingInfo>?);
         var isUnsafe = false;
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var member in MemberCollector.GetInstanceMembers(symbol))
@@ -99,9 +100,10 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var order = GetIntArg(keyAttr, "Order") ?? 0;
+            keyAttr.TryGetNamedArgument<int>("Order", out var order);
             keys.Add((order, member.Name, type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)));
             isUnsafe = isUnsafe || PointerTypes.NeedsUnsafe(type, compilation);
+            GeneratedTypes.AddUsings(ref usings, compilation, symbol, member, type);
         }
 
         if (keys.Count == 0)
@@ -124,13 +126,14 @@ public sealed class CompareToGenerator : IIncrementalGenerator
                 new EquatableArray<KeyModel>(keys.OrderBy(static k => k.Order).Select(static k => new KeyModel(k.Name, k.TypeName))),
                 isUnsafe,
                 HintNameBuilder.BuildFromType(symbol, "CompareTo"),
-                symbol.ToDisplayString()),
+                symbol.ToDisplayString(),
+                usings is null ? default : new EquatableArray<UsingInfo>(usings)),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
 
     private static bool IsComparable(ITypeSymbol type, Compilation compilation)
     {
-        if (type.IsRefLikeType)
+        if (type.CanBeRefStruct())
         {
             return false;
         }
@@ -165,38 +168,6 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         return false;
     }
 
-    private static bool? GetBoolArg(AttributeData attr, string name)
-    {
-        var arg = attr.NamedArguments.FirstOrDefault(x => x.Key == name);
-        if (arg.Value.IsNull)
-        {
-            return null;
-        }
-
-        if (arg.Value.Value is bool b)
-        {
-            return b;
-        }
-
-        return null;
-    }
-
-    private static int? GetIntArg(AttributeData attr, string name)
-    {
-        var arg = attr.NamedArguments.FirstOrDefault(x => x.Key == name);
-        if (arg.Value.IsNull)
-        {
-            return null;
-        }
-
-        if (arg.Value.Value is int i)
-        {
-            return i;
-        }
-
-        return null;
-    }
-
     // ------------------------------------------------------------
     // Generator
     // ------------------------------------------------------------
@@ -220,11 +191,13 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         builder.EnableNullable();
         builder.Disable("CS0612, CS0618");
         builder.NewLine();
+        builder.Usings(type.Usings, false);
 
         if (!String.IsNullOrEmpty(type.Namespace))
         {
             builder.Namespace(type.Namespace);
             builder.NewLine();
+            builder.Usings(type.Usings, true);
         }
 
         foreach (var ct in containingTypes)
@@ -350,5 +323,6 @@ public sealed class CompareToGenerator : IIncrementalGenerator
         EquatableArray<KeyModel> Keys,
         bool IsUnsafe,
         string HintName,
-        string DisplayName) : IGeneratedType;
+        string DisplayName,
+        EquatableArray<UsingInfo> Usings) : IGeneratedType;
 }

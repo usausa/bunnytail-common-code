@@ -1901,6 +1901,22 @@ public class GeneratedCodeTests
                     get => field;
                     set => field = value;
                 }
+
+                private int limited;
+
+                private int passed;
+
+                public int Limited
+                {
+                    get => limited;
+                    set => limited = value < 0 ? 0 : value;
+                }
+
+                public int Passed
+                {
+                    get { return this.passed; }
+                    set { this.passed = value; }
+                }
             }
 
             [GenerateDeepClone]
@@ -1913,6 +1929,8 @@ public class GeneratedCodeTests
         // Assert
         Assert.Equal(2, generated.Split("UnsafeAccessor(").Length - 1);
         Assert.Equal(2, generated.Split("file static class ").Length);
+        Assert.Contains("clone.limited = this.limited;", generated, StringComparison.Ordinal);
+        Assert.Contains("clone.Passed = this.Passed;", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -4061,6 +4079,671 @@ public class GeneratedCodeTests
     }
 
     [Fact]
+    public void DeepCloneCopiesValuesWithoutRunningSetters()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class GenericBase<T>
+            {
+                private T value = default!;
+
+                private int lower;
+
+                public T Value
+                {
+                    get => value;
+                    set
+                    {
+                        this.value = value;
+                        BaseChanges++;
+                    }
+                }
+
+                public int Lower
+                {
+                    get => lower;
+                    set => lower = Math.Max(value, 3);
+                }
+
+                public int BaseChanges { get; private set; }
+
+                public void ResetLower() => lower = 1;
+            }
+
+            [GenerateDeepClone]
+            public partial class Child : IDeepCloneable<Child>;
+
+            public sealed class Box
+            {
+                public int Value;
+
+                public static explicit operator int(Box? box) => box?.Value ?? 0;
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : GenericBase<string>, IDeepCloneable<Data>
+            {
+                private int maximum = 10;
+
+                private int limited;
+
+                private int validated;
+
+                private string? name;
+
+                private double rate;
+
+                private int notified;
+
+                private string pattern = "";
+
+                [IgnoreClone]
+                private Uri? cache;
+
+                private int reset;
+
+                internal Box? box;
+
+                public int Reset
+                {
+                    get => reset;
+                    set => reset = maximum;
+                }
+
+                public int Boxed
+                {
+                    get => (int)box;
+                    set => box = new Box { Value = value };
+                }
+
+                public partial int Completed { get; set; }
+
+                public partial int Completed
+                {
+                    get => field;
+                    set => field = Math.Min(value, maximum);
+                }
+
+                public int Limited
+                {
+                    get => limited;
+                    set => limited = Math.Min(value, maximum);
+                }
+
+                public int Validated
+                {
+                    get { return validated; }
+                    set
+                    {
+                        if (value > maximum)
+                        {
+                            throw new ArgumentOutOfRangeException(nameof(value));
+                        }
+
+                        validated = value;
+                    }
+                }
+
+                public required int Required
+                {
+                    get;
+                    init => field = Math.Min(value, maximum);
+                }
+
+                public int Maximum
+                {
+                    get => maximum;
+                    set => maximum = value;
+                }
+
+                public string Name
+                {
+                    get => name ?? "none";
+                    set => name = value;
+                }
+
+                public int Rate
+                {
+                    get => (int)rate;
+                    set => rate = value;
+                }
+
+                public int Doubled
+                {
+                    get => field * 2;
+                    set => field = value;
+                }
+
+                public bool Inverted
+                {
+                    get;
+                    init => field = !value;
+                }
+
+                public int Hits { get; private set; }
+
+                public string Note { get; private set; } = "";
+
+                public int Notified
+                {
+                    get => notified;
+                    set
+                    {
+                        notified = value;
+                        Hits++;
+                    }
+                }
+
+                public string Pattern
+                {
+                    get => pattern;
+                    set
+                    {
+                        pattern = value;
+                        cache = new Uri("https://example.com/" + value);
+                    }
+                }
+
+                public Child? Child
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Hits++;
+                        Note += "changed";
+                        Later++;
+                        limited = 0;
+                    }
+                }
+
+                public int Later { get; set; }
+
+                public string State => $"{name is null} {rate} {cache is null}";
+
+                public static Data Create()
+                {
+                    var data = new Data { Required = 5, Maximum = 100, Boxed = 7, Completed = 70, Limited = 50, Validated = 60, Doubled = 3, Inverted = true, Notified = 4, Pattern = "a", Value = "b" };
+                    data.ResetLower();
+                    data.rate = 1.5;
+                    data.Child = new Child();
+                    data.limited = 50;
+                    data.maximum = 40;
+                    data.reset = 8;
+                    data.Later = 9;
+                    return data;
+                }
+            }
+
+            public static class Program
+            {
+                private static string Format(Data x) =>
+                    $"{x.Limited} {x.Validated} {x.Required} {x.Maximum} {x.Name} {x.Rate} {x.Doubled} {x.Inverted} {x.Hits} {x.Note} {x.Notified} {x.Pattern} {x.Later} {x.Value} {x.Lower} {x.BaseChanges} {x.Reset} {x.Boxed} {x.Completed}";
+
+                public static string Run()
+                {
+                    var data = Data.Create();
+                    var clone = data.DeepClone();
+                    return $"{Format(data) == Format(clone)} {ReferenceEquals(data.Child, clone.Child)} {Format(clone)} {data.State} {clone.State} {ReferenceEquals(data.box, clone.box)}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True False 50 60 5 40 none 1 6 False 2 changed 4 a 9 b 1 1 8 7 70 True 1.5 False True 1.5 True False", result);
+    }
+
+    [Fact]
+    public void DeepCloneRestoresRequiredValuesChangedBySetters()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class Data : IDeepCloneable<Data>
+            {
+                private int maximum = 10;
+
+                public required int First { get; set; }
+
+                public required int Second
+                {
+                    get;
+                    set
+                    {
+                        field = Math.Min(value, maximum);
+                        First++;
+                    }
+                }
+
+                public int Maximum
+                {
+                    get => maximum;
+                    set => maximum = value;
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data { First = 1, Second = 2, Maximum = 100 };
+                    data.Second = 50;
+                    data.First = 1;
+                    var clone = data.DeepClone();
+                    return $"{clone.First} {clone.Second} {clone.Maximum}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("1 50 100", result);
+    }
+
+    [Fact]
+    public void DeepCloneRestoresValuesChangedBySettersOfReferences()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public struct Bag
+            {
+                public List<int>? Items;
+            }
+
+            public record RecordBase<T>
+            {
+                private T id = default!;
+
+                public T Id
+                {
+                    get => id;
+                    private set => id = value;
+                }
+
+                public int Changes { get; private set; }
+
+                public void Change(T value)
+                {
+                    Id = value;
+                    Changes++;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData : RecordBase<int>, IDeepCloneable<RecordData>
+            {
+                private readonly int fixedValue = 3;
+
+                private int limited;
+
+                private int initial;
+
+                public int Limited
+                {
+                    get => limited;
+                    set => limited = Math.Min(value, 10);
+                }
+
+                public int Initial
+                {
+                    get => initial;
+                    init => initial = value;
+                }
+
+                public string? Tag { get; set; }
+
+                public Bag Bag { get; set; }
+
+                public List<int>? Items
+                {
+                    get => Bag.Items;
+                    set
+                    {
+                        Bag = new Bag { Items = value };
+                        limited = 0;
+                        initial = 0;
+                        Tag = "changed";
+                        Change(0);
+                    }
+                }
+
+                public int FixedValue => fixedValue;
+
+                public static RecordData Create()
+                {
+                    var data = new RecordData { Items = [1], Tag = "a" };
+                    data.limited = 50;
+                    data.initial = 6;
+                    data.Change(7);
+                    return data;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial struct StructData : IDeepCloneable<StructData>
+            {
+                private List<int>? items;
+
+                public int Selected { get; set; }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        Selected = -1;
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial record CopiedData : IDeepCloneable<CopiedData>
+            {
+                private int maximum = 10;
+
+                private int limited;
+
+                private List<int>? items;
+
+                public CopiedData()
+                {
+                }
+
+                protected CopiedData(CopiedData original)
+                {
+                }
+
+                public int Limited
+                {
+                    get => limited;
+                    set => limited = Math.Min(value, maximum);
+                }
+
+                public int Maximum
+                {
+                    get => maximum;
+                    set => maximum = value;
+                }
+
+                public int Selected { get; set; }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        Selected = -1;
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class ClassData : IDeepCloneable<ClassData>
+            {
+                private int initial;
+
+                public Bag Bag { get; set; }
+
+                public int Initial
+                {
+                    get => initial;
+                    init => initial = value;
+                }
+
+                public List<int>? Items
+                {
+                    get => Bag.Items;
+                    set
+                    {
+                        Bag = new Bag { Items = value };
+                        initial = 0;
+                    }
+                }
+
+                public void SetInitial(int value) => initial = value;
+            }
+
+            [GenerateDeepClone]
+            public partial record InitialData : IDeepCloneable<InitialData>
+            {
+                private readonly int changes;
+
+                private List<int>? items;
+
+                private List<int>? others;
+
+                [IgnoreClone]
+                public int Ignored { get; set; }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    init
+                    {
+                        items = value;
+                        changes++;
+                    }
+                }
+
+                public List<int>? Others
+                {
+                    get => others;
+                    set => others = value is null ? null : new List<int>(value);
+                }
+
+                public int Changes => changes;
+            }
+
+            [GenerateDeepClone]
+            public partial struct FieldData : IDeepCloneable<FieldData>
+            {
+                public int Limited
+                {
+                    get;
+                    set => field = Math.Max(value, 0);
+                }
+
+                public List<int>? Items
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Limited = 100;
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public readonly partial struct ReadOnlyData : IDeepCloneable<ReadOnlyData>
+            {
+                public string? Name { get; init; }
+
+                public List<int>? Items
+                {
+                    get;
+                    init
+                    {
+                        field = value;
+                        Name = "changed";
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class RequiredData : IDeepCloneable<RequiredData>
+            {
+                public required int Selected { get; init; }
+
+                public List<int>? Items
+                {
+                    get;
+                    init
+                    {
+                        field = value;
+                        Selected = -1;
+                    }
+                }
+            }
+
+            public static class Program
+            {
+                private static string Format(RecordData x) =>
+                    $"{x.Id} {x.Changes} {x.Limited} {x.Initial} {x.Tag} {x.FixedValue} {x.Items?.Count}";
+
+                private static bool IsSeparated(List<int>? source, List<int>? clone) =>
+                    !ReferenceEquals(source, clone) && (source!.Count == clone!.Count);
+
+                public static string Run()
+                {
+                    var data = RecordData.Create();
+                    var clone = data.DeepClone();
+                    var value = new StructData { Items = [1], Selected = 1 };
+                    var valueClone = value.DeepClone();
+                    var copied = new CopiedData { Maximum = 100, Limited = 50, Items = [1], Selected = 2 };
+                    var copiedClone = copied.DeepClone();
+                    var instance = new ClassData { Items = [1] };
+                    instance.SetInitial(5);
+                    var instanceClone = instance.DeepClone();
+                    var initialClone = new InitialData { Items = [1], Others = [1], Ignored = 1 }.DeepClone();
+                    var fieldClone = new FieldData { Items = [1], Limited = 3 }.DeepClone();
+                    var readOnlyClone = new ReadOnlyData { Items = [1], Name = "a" }.DeepClone();
+                    var requiredClone = new RequiredData { Items = [1], Selected = 4 }.DeepClone();
+                    return $"{Format(data) == Format(clone)} {Format(clone)} {IsSeparated(data.Items, clone.Items)} {valueClone.Selected} {IsSeparated(value.Items, valueClone.Items)} " +
+                           $"{copiedClone.Limited} {copiedClone.Maximum} {copiedClone.Selected} {IsSeparated(copied.Items, copiedClone.Items)} {instanceClone.Initial} {IsSeparated(instance.Items, instanceClone.Items)} {initialClone.Changes} {initialClone.Ignored} " +
+                           $"{fieldClone.Limited} {readOnlyClone.Name} {requiredClone.Selected}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True 7 2 50 6 a 3 1 True 1 True 50 100 2 True 5 True 1 0 3 a 4", result);
+    }
+
+    [Fact]
+    public void DeepCloneUsesSetterWhenFieldCannotBeWritten()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public static partial class Program
+            {
+                private class GenericBase<T>
+                {
+                    private T value = default!;
+
+                    public T Value
+                    {
+                        get => value;
+                        set
+                        {
+                            this.value = value;
+                            Changed?.Invoke();
+                        }
+                    }
+
+                    public T Other
+                    {
+                        get => other;
+                        set
+                        {
+                            other = value;
+                            Changed?.Invoke();
+                        }
+                    }
+
+                    private T other = default!;
+
+                    public static Action? Changed { get; set; }
+                }
+
+                private class ItemsBase<T>
+                {
+                    [ShallowClone]
+                    public List<object?> Values { get; set; } = [null];
+
+                    protected readonly List<int> items = [];
+
+                    public List<int> Items
+                    {
+                        get => items;
+                        init
+                        {
+                            items = value;
+                            Values[0] = value;
+                        }
+                    }
+                }
+
+                [GenerateDeepClone]
+                private partial class Data : GenericBase<int>, IDeepCloneable<Data>;
+
+                [GenerateDeepClone]
+                private partial class ItemsData : ItemsBase<int>, IDeepCloneable<ItemsData>;
+
+                public static string Run()
+                {
+                    var data = new Data { Value = 3, Other = 4 };
+                    var changes = 0;
+                    GenericBase<int>.Changed = () => changes++;
+                    var clone = data.DeepClone();
+                    var items = new ItemsData { Items = [5] };
+                    var itemsClone = items.DeepClone();
+                    return $"{clone.Value} {clone.Other} {changes} {itemsClone.Items.Count} {ReferenceEquals(items.Items, itemsClone.Items)}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("3 4 2 1 False", result);
+    }
+
+    [Fact]
     public void DeepCloneSetsPropertiesWrittenIntoClonedFields()
     {
         // Arrange
@@ -4312,6 +4995,786 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("True True True True True True True 1 1 0 1", result);
+    }
+
+    [Fact]
+    public void DeepCloneDoesNotWriteIntoSharedMembers()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Store
+            {
+                private readonly Dictionary<string, object?> values = [];
+
+                public List<int>? Items;
+
+                public List<int>? Get(string name) => (List<int>?)values.GetValueOrDefault(name);
+
+                public void Set(string name, List<int>? value) => values[name] = value;
+
+                public void Log(string message) => values["Log"] = message;
+            }
+
+            public struct Bag
+            {
+                public List<int>? Items;
+            }
+
+            public static class Registry
+            {
+                public static int Count { get; private set; }
+
+                public static void Register(List<int>? value) => Count += value?.Count ?? 0;
+            }
+
+            #pragma warning disable BTCC0304, BTCC0305
+            [GenerateDeepClone]
+            public partial record Data : IDeepCloneable<Data>
+            {
+                private readonly Dictionary<string, object?> values = [];
+
+                [ShallowClone]
+                private readonly Store store = new();
+
+                private readonly object?[] array = new object?[1];
+
+                private Bag bag;
+
+                public Store PublicStore { get; } = new();
+
+                public List<int>? DictionaryItems
+                {
+                    get => (List<int>?)values.GetValueOrDefault("Items");
+                    init => values.Add("Items", value);
+                }
+
+                public List<int>? FieldItems
+                {
+                    get => store.Items;
+                    set => this.store.Items = value;
+                }
+
+                public List<int>? MethodItems
+                {
+                    get => store.Get("Items");
+                    set => store.Set("Items", value);
+                }
+
+                public List<int>? PropertyItems
+                {
+                    get => PublicStore.Items;
+                    set => (PublicStore!).Items = value;
+                }
+
+                public List<int>? HelperItems
+                {
+                    get => store.Get("Helper");
+                    set => SetHelper(value);
+                }
+
+                [IgnoreClone]
+                public List<int>? Ignored
+                {
+                    get => store.Get("Ignored");
+                    set => store.Set("Ignored", value);
+                }
+
+                public List<int>? ArrayItems
+                {
+                    get => (List<int>?)array[0];
+                    set
+                    {
+                        store.Log("changed");
+                        array[0] = value;
+                    }
+                }
+
+                public List<int>? BagItems
+                {
+                    get => bag.Items;
+                    set => bag.Items = value;
+                }
+
+                private void SetHelper(List<int>? value) => store.Set("Helper", value);
+            }
+
+            [GenerateDeepClone]
+            public partial struct DataStruct : IDeepCloneable<DataStruct>
+            {
+                private readonly Dictionary<string, object?> values = [];
+
+                public DataStruct()
+                {
+                }
+
+                public List<int>? Items
+                {
+                    get => (List<int>?)values.GetValueOrDefault("Items");
+                    set => values["Items"] = value;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial record HandleData(nint Handle) : IDeepCloneable<HandleData>
+            {
+                private readonly nint handle = Handle;
+
+                private Bag bag;
+
+                public bool IsValid => handle == Handle;
+
+                public List<int>? Items
+                {
+                    get => bag.Items;
+                    set => SetBag(value);
+                }
+
+                private void SetBag(List<int>? value) => bag.Items = value;
+            }
+
+            [GenerateDeepClone]
+            public partial record CopiedData : IDeepCloneable<CopiedData>
+            {
+                private readonly Dictionary<string, object?> values = [];
+
+                [ShallowClone]
+                private readonly Store store = new();
+
+                public CopiedData()
+                {
+                }
+
+                protected CopiedData(CopiedData original)
+                {
+                    values = new(original.values);
+                }
+
+                public List<int>? Items
+                {
+                    get => (List<int>?)values.GetValueOrDefault("Items");
+                    set => values["Items"] = value;
+                }
+
+                public List<int>? SharedItems
+                {
+                    get => store.Items;
+                    set => store.Items = value;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class DataClass : IDeepCloneable<DataClass>
+            {
+                private readonly Dictionary<string, object?> values = [];
+
+                [ShallowClone]
+                private readonly Store store = new();
+
+                public Store PublicStore { get; } = new();
+
+                public Store SettableStore { get; set; } = new();
+
+                public List<int>? Items
+                {
+                    get => (List<int>?)values.GetValueOrDefault("Items");
+                    set
+                    {
+                        store.Log("changed");
+                        Registry.Register(value);
+                        SetItems(value);
+                    }
+                }
+
+                public List<int>? SharedItems
+                {
+                    get => store.Items;
+                    set => this.store.Items = value;
+                }
+
+                public List<int>? PropertyItems
+                {
+                    get => PublicStore.Items;
+                    set => (PublicStore!).Items = value;
+                }
+
+                public List<int>? SettableItems
+                {
+                    get => SettableStore.Items;
+                    set => SettableStore.Items = value;
+                }
+
+                private void SetItems(List<int>? value) => values["Items"] = value;
+            }
+            #pragma warning restore BTCC0304, BTCC0305
+
+            public static class Program
+            {
+                private static string Compare(List<int>? initial, List<int>? source, List<int>? clone) =>
+                    $"{(ReferenceEquals(source, initial) ? "same" : "changed")}-{(ReferenceEquals(source, clone) ? "shared" : clone!.Count)}";
+
+                public static string Run()
+                {
+                    List<int> items = [1];
+                    var data = new Data { DictionaryItems = items, FieldItems = items, MethodItems = items, PropertyItems = items, HelperItems = items, Ignored = items, ArrayItems = items, BagItems = items };
+                    var clone = data.DeepClone();
+                    var value = new DataStruct { Items = items };
+                    var valueClone = value.DeepClone();
+                    var copied = new CopiedData { Items = items, SharedItems = items };
+                    var copiedClone = copied.DeepClone();
+                    var handle = new HandleData(1) { Items = items };
+                    var handleClone = handle.DeepClone();
+                    var instance = new DataClass { Items = items, SharedItems = items, PropertyItems = items, SettableItems = items };
+                    var instanceClone = instance.DeepClone();
+                    return $"{Compare(items, data.DictionaryItems, clone.DictionaryItems)} {Compare(items, data.FieldItems, clone.FieldItems)} {Compare(items, data.MethodItems, clone.MethodItems)} {Compare(items, data.PropertyItems, clone.PropertyItems)} " +
+                           $"{Compare(items, data.HelperItems, clone.HelperItems)} {Compare(items, data.Ignored, clone.Ignored)} {Compare(items, data.ArrayItems, clone.ArrayItems)} {Compare(items, data.BagItems, clone.BagItems)} " +
+                           $"{Compare(items, value.Items, valueClone.Items)} {Compare(items, copied.Items, copiedClone.Items)} {Compare(items, copied.SharedItems, copiedClone.SharedItems)} " +
+                           $"{Compare(items, instance.Items, instanceClone.Items)} {Compare(items, instance.SharedItems, instanceClone.SharedItems)} {Compare(items, instance.PropertyItems, instanceClone.PropertyItems)} {Compare(items, instance.SettableItems, instanceClone.SettableItems)} {Compare(items, handle.Items, handleClone.Items)}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("same-shared same-shared same-shared same-shared same-shared same-shared same-1 same-1 same-shared same-1 same-shared same-1 same-shared same-shared same-shared same-1", result);
+    }
+
+    [Fact]
+    public void DeepCloneWritesFieldsWhenSettersWriteIntoSharedMembers()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Store
+            {
+                public object? Last;
+            }
+
+            public readonly struct ItemList(List<int> values)
+            {
+                private readonly List<int> values = values;
+
+                public static implicit operator List<int>(ItemList value) => value.values;
+
+                public static implicit operator ItemList(List<int> value) => new(value);
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : IDeepCloneable<Data>
+            {
+                [ShallowClone]
+                public readonly Store Store = new();
+
+                private readonly int[]? array;
+
+                private List<int>? items;
+
+                private List<int> required = [];
+
+                [ShallowClone]
+                public readonly Store Other = new();
+
+                private ItemList values = new([]);
+
+                public List<int> Values
+                {
+                    get => values;
+                    set
+                    {
+                        values = value;
+                        Other.Last = value;
+                    }
+                }
+
+                public int[]? Array
+                {
+                    get => array;
+                    init
+                    {
+                        array = value;
+                        Store.Last = value;
+                    }
+                }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        Store.Last = value;
+                    }
+                }
+
+                public required List<int> Required
+                {
+                    get => required;
+                    set
+                    {
+                        required = value;
+                        Store.Last = value;
+                    }
+                }
+
+                [ShallowClone]
+                public List<int>? Shared
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Store.Last = value;
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData : IDeepCloneable<RecordData>
+            {
+                [ShallowClone]
+                public readonly Store Store = new();
+
+                private List<int>? items;
+
+                private List<int> required = [];
+
+                [IgnoreClone]
+                public List<int>? Ignored
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Store.Last = value;
+                    }
+                }
+
+                public required List<int> Required
+                {
+                    get => required;
+                    set
+                    {
+                        required = value;
+                        Store.Last = value;
+                    }
+                }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        Store.Last = value;
+                    }
+                }
+            }
+
+            public static class Program
+            {
+                private static string Compare(IReadOnlyCollection<int>? source, IReadOnlyCollection<int>? clone) =>
+                    ReferenceEquals(source, clone) ? "shared" : $"{clone?.Count}";
+
+                public static string Run()
+                {
+                    var data = new Data { Required = [1], Shared = [1], Array = [1], Values = [1], Items = [1] };
+                    var last = data.Items;
+                    var clone = data.DeepClone();
+                    var value = new RecordData { Required = [1], Ignored = [1], Items = [1] };
+                    var valueLast = value.Items;
+                    var valueClone = value.DeepClone();
+                    return $"{ReferenceEquals(data.Store.Last, last)} {Compare(data.Array, clone.Array)} {Compare(data.Items, clone.Items)} {Compare(data.Required, clone.Required)} {Compare(data.Shared, clone.Shared)} {Compare(data.Values, clone.Values)} " +
+                           $"{ReferenceEquals(value.Store.Last, valueLast)} {valueClone.Ignored is null} {Compare(value.Required, valueClone.Required)} {Compare(value.Items, valueClone.Items)}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True 1 1 1 shared 1 True True 1 1", result);
+    }
+
+    [Fact]
+    public void DeepCloneKeepsValuesSetBySettersOfClones()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+            using System.Collections.ObjectModel;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class Data : IDeepCloneable<Data>
+            {
+                [IgnoreClone]
+                public int CountBefore { get; private set; }
+
+                [ShallowClone]
+                public ReadOnlyCollection<int>? ViewBefore { get; private set; }
+
+                public List<int> Values
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        CountBefore = value.Count;
+                        CountAfter = value.Count;
+                        ViewBefore = new(value);
+                        ViewAfter = new(value);
+                        view = new(value);
+                    }
+                } = [];
+
+                [ShallowClone]
+                public ReadOnlyCollection<int>? ViewAfter { get; private set; }
+
+                [ShallowClone]
+                private ReadOnlyCollection<int>? view;
+
+                [IgnoreClone]
+                public int CountAfter { get; private set; }
+
+                public string Describe() => $"{CountBefore} {CountAfter} {ViewBefore?.Count} {ViewAfter?.Count} {view?.Count}";
+            }
+
+            [GenerateDeepClone]
+            public partial record DataRecord : IDeepCloneable<DataRecord>
+            {
+                [IgnoreClone]
+                public int CountBefore { get; private set; }
+
+                public List<int> Values
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        CountBefore = value.Count;
+                        CountAfter = value.Count;
+                        View = new(value);
+                    }
+                } = [];
+
+                [ShallowClone]
+                public ReadOnlyCollection<int>? View { get; private set; }
+
+                [IgnoreClone]
+                public int CountAfter { get; private set; }
+
+                public string Describe() => $"{CountBefore} {CountAfter} {View?.Count}";
+            }
+
+            [GenerateDeepClone]
+            public partial class Number : IDeepCloneable<Number>
+            {
+                private int stored;
+
+                public int Value
+                {
+                    get => stored - 1;
+                    set
+                    {
+                        stored = value + 1;
+                        Tag = null;
+                    }
+                }
+
+                [ShallowClone]
+                public object? Tag { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial class Logged : IDeepCloneable<Logged>
+            {
+                [IgnoreClone]
+                public string Log { get; private set; } = "";
+
+                public List<int> Values
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Log += "V";
+                    }
+                } = [];
+
+                [ShallowClone]
+                public object? Tag
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Log += "T";
+                    }
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data { Values = [1, 2] }.DeepClone();
+                    data.Values.Add(3);
+                    var record = new DataRecord { Values = [1, 2] }.DeepClone();
+                    record.Values.Add(3);
+                    var number = new Number { Value = 5, Tag = "a" }.DeepClone();
+                    return $"{data.Describe()} | {record.Describe()} | {number.Value} {number.Tag} | {new Logged { Tag = "b" }.DeepClone().Log}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("2 2 3 3 3 | 2 2 3 | 5 a | VT", result);
+    }
+
+    [Fact]
+    public void DeepCloneUsesAttributesOfPrimaryConstructorParameters()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Service
+            {
+            }
+
+            [GenerateDeepClone]
+            public partial class Data([ShallowClone] Service service, [IgnoreClone] List<int>? ignored, [ShallowClone] List<int> shared, List<int> cloned) : IDeepCloneable<Data>
+            {
+                public Service Service => service;
+
+                public List<int>? Ignored() => ignored;
+
+                public List<int> Shared() => shared;
+
+                public List<int> Cloned() => cloned;
+            }
+
+            [GenerateDeepClone]
+            public partial struct DataStruct([ShallowClone] List<int> shared, List<int> cloned) : IDeepCloneable<DataStruct>
+            {
+                public List<int> Shared() => shared;
+
+                public List<int> Cloned() => cloned;
+            }
+
+            [GenerateDeepClone]
+            public partial record DataRecord([ShallowClone] List<int> Shared, [IgnoreClone] List<int>? Ignored, [property: ShallowClone] List<int> SharedProperty, List<int> Cloned) : IDeepCloneable<DataRecord>;
+
+            public class Base<T>([ShallowClone] T value)
+            {
+                public T Value() => value;
+            }
+
+            [GenerateDeepClone]
+            public partial class Derived(Service service) : Base<Service>(service), IDeepCloneable<Derived>
+            {
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data(new Service(), [1], [2], [3]);
+                    var dataClone = data.DeepClone();
+                    var dataStruct = new DataStruct([1], [2]);
+                    var structClone = dataStruct.DeepClone();
+                    var record = new DataRecord([1], [2], [3], [4]);
+                    var recordClone = record.DeepClone();
+                    var derived = new Derived(new Service());
+                    return $"{ReferenceEquals(data.Service, dataClone.Service)} {dataClone.Ignored() is null} {ReferenceEquals(data.Shared(), dataClone.Shared())} {ReferenceEquals(data.Cloned(), dataClone.Cloned())} | " +
+                           $"{ReferenceEquals(dataStruct.Shared(), structClone.Shared())} {ReferenceEquals(dataStruct.Cloned(), structClone.Cloned())} | " +
+                           $"{ReferenceEquals(record.Shared, recordClone.Shared)} {recordClone.Ignored is null} {ReferenceEquals(record.SharedProperty, recordClone.SharedProperty)} {ReferenceEquals(record.Cloned, recordClone.Cloned)} | " +
+                           $"{ReferenceEquals(derived.Value(), derived.DeepClone().Value())}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True True True False | True False | True True True False | True", result);
+    }
+
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void DeepCloneUsesAttributesOfPrimaryConstructorParametersOfReferencedRecord(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Library;
+
+            public record Entity([ShallowClone] List<int> Shared, List<int> Cloned);
+            """;
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            using Library;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial record Data(List<int> Shared, List<int> Cloned) : Entity(Shared, Cloned), IDeepCloneable<Data>;
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data([1], [2]);
+                    var clone = data.DeepClone();
+                    return $"{ReferenceEquals(data.Shared, clone.Shared)} {ReferenceEquals(data.Cloned, clone.Cloned)}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
+
+        // Assert
+        Assert.Equal("True False", result);
+    }
+
+    [Fact]
+    public void DeepCloneRunsSettersReplacingSharedMembers()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Store
+            {
+                public List<int> Items = [];
+
+                public event Action? Changed;
+
+                public void Raise() => Changed?.Invoke();
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : IDeepCloneable<Data>
+            {
+                private Store? store;
+
+                [ShallowClone]
+                private Store last = new();
+
+                [ShallowClone]
+                private readonly List<int> values = [];
+
+                [IgnoreClone]
+                public int Hits { get; private set; }
+
+                [ShallowClone]
+                public Store? Store
+                {
+                    get => store;
+                    set
+                    {
+                        store = value;
+                        this.last = value!;
+                        value!.Changed += OnChanged;
+                    }
+                }
+
+                [ShallowClone]
+                public List<int> Values
+                {
+                    get => values;
+                    set
+                    {
+                        values.Clear();
+                        values.AddRange(value);
+                    }
+                }
+
+                private void OnChanged() => Hits += last.Items.Count;
+            }
+
+            [GenerateDeepClone]
+            public partial record DataRecord : IDeepCloneable<DataRecord>
+            {
+                [ShallowClone]
+                private Store store = new();
+
+                public List<int> Items
+                {
+                    get => store.Items;
+                    set => store = new Store { Items = value };
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var store = new Store { Items = [1] };
+                    var data = new Data { Store = store, Values = [1] };
+                    var clone = data.DeepClone();
+                    store.Raise();
+                    var value = new DataRecord { Items = [1] };
+                    var valueClone = value.DeepClone();
+                    return $"{data.Hits} {clone.Hits} {data.Values.Count} {clone.Values.Count} {ReferenceEquals(value.Items, valueClone.Items)} {valueClone.Items.Count}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("1 1 1 1 False 1", result);
     }
 
     [Fact]
@@ -4721,7 +6184,11 @@ public class GeneratedCodeTests
                 public partial System.Collections.Generic.List<int>? Tags
                 {
                     get => field;
-                    set => field = value;
+                    set
+                    {
+                        field = value;
+                        Changes++;
+                    }
                 }
 
                 internal partial System.Collections.Generic.List<int>? Marks
@@ -4765,6 +6232,8 @@ public class GeneratedCodeTests
             [GenerateDeepClone]
             public partial class Data : IDeepCloneable<Data>
             {
+                public int Changes { get; private set; }
+
                 private List<int>? items;
 
                 private int count;
@@ -4817,7 +6286,7 @@ public class GeneratedCodeTests
                     var namedClone = named.DeepClone();
                     named.Tags.Clear();
                     named.Codes.Clear();
-                    return $"{clone.Items!.Count} {clone.Count} {clone.Tags!.Count} {clone.Marks!.Count} {clone.Codes!.Count} {derivedClone.Marks!.Count} {namedClone.Name} {namedClone.Tags!.Count} {namedClone.Codes!.Count}";
+                    return $"{clone.Items!.Count} {clone.Count} {clone.Tags!.Count} {clone.Marks!.Count} {clone.Codes!.Count} {derivedClone.Marks!.Count} {namedClone.Name} {namedClone.Tags!.Count} {namedClone.Codes!.Count} {clone.Changes}";
                 }
             }
             """;
@@ -4826,7 +6295,7 @@ public class GeneratedCodeTests
         var result = GeneratorTestHelper.ExecuteWithOtherGenerator(otherSource, source);
 
         // Assert
-        Assert.Equal("1 2 1 1 2 1 name 1 1", result);
+        Assert.Equal("1 2 1 1 2 1 name 1 1 1", result);
     }
 
     [Fact]
@@ -5805,6 +7274,512 @@ public class GeneratedCodeTests
         Assert.Equal("151 11Active120002text 171 61", result);
     }
 
+    [Fact]
+    public void DeepCloneDoesNotWriteToSharedInitialList()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using System.Collections.ObjectModel;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public static class Defaults
+            {
+                public static List<string> Shared { get; } = [];
+            }
+
+            [GenerateDeepClone]
+            public partial class ConstructorData : IDeepCloneable<ConstructorData>
+            {
+                private static readonly List<string> None = [];
+
+                private readonly List<string> items;
+
+                public int Count => items.Count;
+
+                public ConstructorData()
+                {
+                    items = None;
+                }
+
+                public ConstructorData(List<string> items)
+                {
+                    this.items = items;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class InitializerData : IDeepCloneable<InitializerData>
+            {
+                public List<string> Items { get; } = Defaults.Shared;
+
+                public int Count => Items.Count;
+
+                public InitializerData()
+                {
+                }
+
+                public InitializerData(List<string> items)
+                {
+                    Items = items;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class OptionalData : IDeepCloneable<OptionalData>
+            {
+                private static readonly List<string> None = [];
+
+                private readonly List<string> items;
+
+                public int Count => items.Count;
+
+                public OptionalData(List<string>? items = null)
+                {
+                    this.items = items ?? None;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class ChainedData : IDeepCloneable<ChainedData>
+            {
+                private static readonly List<string> None = [];
+
+                private readonly List<string> items;
+
+                public int Count => items.Count;
+
+                public ChainedData()
+                    : this(None)
+                {
+                }
+
+                public ChainedData(List<string> items)
+                {
+                    this.items = items;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class OtherConstructorData : IDeepCloneable<OtherConstructorData>
+            {
+                private static readonly List<string> None = [];
+
+                private readonly List<string> items;
+
+                public int Count => items.Count;
+
+                public OtherConstructorData()
+                    : this(1)
+                {
+                }
+
+                public OtherConstructorData(int count)
+                {
+                    items = count == 1 ? None : ["a", "b"];
+                }
+            }
+
+            public class DataBase
+            {
+                private static readonly List<string> None = [];
+
+                private readonly List<string> items;
+
+                public int Count => items.Count;
+
+                public DataBase()
+                {
+                    items = None;
+                }
+
+                public DataBase(List<string> items)
+                {
+                    this.items = items;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class DerivedData : DataBase, IDeepCloneable<DerivedData>
+            {
+                public DerivedData()
+                {
+                }
+
+                public DerivedData(List<string> items)
+                    : base(items)
+                {
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class ViewData : IDeepCloneable<ViewData>
+            {
+                private static readonly List<string> Seed = ["a"];
+
+                private readonly List<string> items = new(Seed);
+
+                [IgnoreClone]
+                private readonly ReadOnlyCollection<string> view;
+
+                public int Count => view.Count;
+
+                public ViewData()
+                {
+                    view = items.AsReadOnly();
+                }
+
+                public void Add(string value) => items.Add(value);
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var constructed = new ConstructorData(["a", "b"]).DeepClone();
+                    var initialized = new InitializerData(["a", "b"]).DeepClone();
+                    var optional = new OptionalData(["a", "b"]).DeepClone();
+                    var chained = new ChainedData(["a", "b"]).DeepClone();
+                    var other = new OtherConstructorData(2).DeepClone();
+                    var derived = new DerivedData(["a", "b"]).DeepClone();
+                    var view = new ViewData();
+                    view.Add("b");
+                    return $"{constructed.Count}{initialized.Count}{optional.Count}{chained.Count}{other.Count}{derived.Count} " +
+                           $"{new ConstructorData().Count}{new InitializerData().Count}{new OptionalData().Count}{new ChainedData().Count}{new OtherConstructorData().Count}{new DerivedData().Count} " +
+                           view.DeepClone().Count;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("222222 000000 2", result);
+    }
+
+    [Fact]
+    public void DeepCloneOfStructAndRecordKeepsSharedMemberOfSource()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial struct StructData : IDeepCloneable<StructData>
+            {
+                [ShallowClone]
+                private readonly Dictionary<int, int> cache = [];
+
+                private List<int> items = [];
+
+                public List<int> Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        cache.Clear();
+                    }
+                }
+
+                public int Count => cache.Count;
+
+                public StructData()
+                {
+                }
+
+                public void Add(int value) => cache[value] = value;
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData : IDeepCloneable<RecordData>
+            {
+                [ShallowClone]
+                private readonly Dictionary<int, int> cache = [];
+
+                private List<int> items = [];
+
+                public List<int> Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        Reset();
+                    }
+                }
+
+                public int Count => cache.Count;
+
+                public void Add(int value) => cache[value] = value;
+
+                private void Reset() => cache.Clear();
+            }
+
+            [GenerateDeepClone]
+            public partial class Child : IDeepCloneable<Child>
+            {
+                [ShallowClone]
+                public object? Parent { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial record ParentData : IDeepCloneable<ParentData>
+            {
+                [ShallowClone]
+                private readonly Dictionary<int, int> cache = [];
+
+                private Child child = new();
+
+                public Child Child
+                {
+                    get => child;
+                    set
+                    {
+                        child = value;
+                        child.Parent = this;
+                        Touch();
+                    }
+                }
+
+                public int Count => cache.Count;
+
+                private void Touch()
+                {
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var value = new StructData { Items = [1] };
+                    value.Add(1);
+                    var valueClone = value.DeepClone();
+                    var record = new RecordData { Items = [1] };
+                    record.Add(1);
+                    var recordClone = record.DeepClone();
+                    var parent = new ParentData { Child = new Child() }.DeepClone();
+                    return $"{value.Count}{valueClone.Items.Count}{ReferenceEquals(value.Items, valueClone.Items)} " +
+                           $"{record.Count}{recordClone.Items.Count}{ReferenceEquals(record.Items, recordClone.Items)} " +
+                           ReferenceEquals(parent.Child.Parent, parent);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("11False 11False True", result);
+    }
+
+    [Fact]
+    public void DeepCloneKeepsStateChangedByPrivateSetterOfBaseList()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class DataBase
+            {
+                private List<string>? items;
+
+                public int Selected { get; set; }
+
+                public List<string>? Items
+                {
+                    get => items;
+                    private set
+                    {
+                        items = value;
+                        Selected = -1;
+                    }
+                }
+
+                public void Load(List<string> values) => Items = values;
+            }
+
+            [GenerateDeepClone]
+            public partial class Data : DataBase, IDeepCloneable<Data>;
+
+            public class ListBase
+            {
+                private List<string> items = [];
+
+                public int Selected { get; set; }
+
+                public List<string> Items
+                {
+                    get => items;
+                    private set
+                    {
+                        items = value;
+                        Selected = -1;
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class ListData : ListBase, IDeepCloneable<ListData>;
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data();
+                    data.Load(["a", "b"]);
+                    data.Selected = 1;
+                    var clone = data.DeepClone();
+                    var list = new ListData { Selected = 2 };
+                    list.Items.Add("a");
+                    var listClone = list.DeepClone();
+                    return $"{clone.Selected}{clone.Items!.Count}{ReferenceEquals(data.Items, clone.Items)} " +
+                           $"{listClone.Selected}{listClone.Items.Count}{ReferenceEquals(list.Items, listClone.Items)} " +
+                           new Data { Selected = 3 }.DeepClone().Selected;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("12False 21False 3", result);
+    }
+
+    [Fact]
+    public void DeepCloneOfMembersWithNullAttributesCompilesWithoutWarning()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+            using System.Diagnostics.CodeAnalysis;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class Data<T> : IDeepCloneable<Data<T>>
+                where T : struct
+            {
+                [DisallowNull]
+                public string? Text { get; set; }
+
+                [DisallowNull]
+                public List<int>? Items { get; set; }
+
+                [DisallowNull]
+                public int? Number { get; set; }
+
+                [DisallowNull]
+                public string? Name { get; private set; }
+
+                [DisallowNull]
+                public string? field;
+
+                [MaybeNull]
+                public string Value { get; set; } = string.Empty;
+
+                [MaybeNull]
+                [AllowNull]
+                public T Key { get; set; }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void DeepCloneCallsDeepCloneOfTypeWithSeveralImplementations()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IShape : IDeepCloneable<IShape>;
+
+            public interface ICircle : IShape, IDeepCloneable<ICircle>;
+
+            public class Circle : ICircle
+            {
+                public ICircle DeepClone() => new Circle();
+
+                IShape IDeepCloneable<IShape>.DeepClone() => null!;
+            }
+
+            public class Square : IShape, IDeepCloneable<Square>
+            {
+                public Square DeepClone() => new();
+
+                IShape IDeepCloneable<IShape>.DeepClone() => null!;
+            }
+
+            public abstract class Node<T> : IDeepCloneable<T>
+                where T : Node<T>
+            {
+                T IDeepCloneable<T>.DeepClone() => (T)MemberwiseClone();
+            }
+
+            public class Leaf : Node<Leaf>;
+
+            [GenerateDeepClone]
+            public partial class Data<TNode, TShape> : IDeepCloneable<Data<TNode, TShape>>
+                where TNode : Node<TNode>
+                where TShape : class, IShape, IDeepCloneable<TShape>
+            {
+                public ICircle? Circle { get; set; }
+
+                public TNode? Node { get; set; }
+
+                public TShape? Shape { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data<Leaf, Square> { Circle = new Circle(), Node = new Leaf(), Shape = new Square() };
+                    var clone = data.DeepClone();
+                    return IsCloned(data.Circle, clone.Circle) + IsCloned(data.Node, clone.Node) + IsCloned(data.Shape, clone.Shape);
+                }
+
+                private static string IsCloned(object? source, object? clone) =>
+                    (clone is not null) && !ReferenceEquals(source, clone) ? "1" : "0";
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("111", result);
+    }
+
     // ------------------------------------------------------------
     // DelegateTo
     // ------------------------------------------------------------
@@ -5917,6 +7892,8 @@ public class GeneratedCodeTests
             using System;
             using System.Diagnostics.CodeAnalysis;
             using System.Runtime.CompilerServices;
+            using System.Runtime.Versioning;
+            using System.Text.RegularExpressions;
 
             namespace Library;
 
@@ -5989,6 +7966,35 @@ public class GeneratedCodeTests
                 int this[int index, [CallerMemberName] string? member = null] { get; }
 
                 int this[string key] { [RequiresDynamicCode("index")] get; }
+
+                [Obsolete]
+                int Old { get; }
+
+                int Older { get; [Obsolete("older", true)] set; }
+
+                [Obsolete("oldest", DiagnosticId = "OLD001", UrlFormat = "https://example.com/{0}")]
+                void Oldest();
+
+                [Experimental("EXP001", UrlFormat = "https://example.com/{0}")]
+                void Try();
+
+                [RequiresPreviewFeatures("preview", Url = "https://example.com/")]
+                void Preview();
+
+                [SupportedOSPlatform("windows"), SupportedOSPlatform("linux")]
+                [ObsoletedOSPlatform("windows10.0", "draw", Url = "https://example.com/")]
+                void Draw();
+
+                [SupportedOSPlatformGuard("windows"), UnsupportedOSPlatformGuard("browser")]
+                bool CanDraw { get; }
+
+                [UnsupportedOSPlatform("browser"), Label("drawn")]
+                event EventHandler? Drawn, Erased;
+
+                [StringSyntax(StringSyntaxAttribute.Regex)]
+                string Pattern { get; set; }
+
+                void Match([StringSyntax(StringSyntaxAttribute.Regex, "options", RegexOptions.IgnoreCase)] string pattern, [ConstantExpected(Min = 1, Max = 3)] int count);
             }
             """;
         const string source =
@@ -6015,6 +8021,7 @@ public class GeneratedCodeTests
                 {
                     const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public;
                     return type.GetProperties(flags).SelectMany(static x => Describe(x, x.GetCustomAttributesData()))
+                        .Concat(type.GetEvents(flags).SelectMany(static x => Describe(x, x.GetCustomAttributesData())))
                         .Concat(type.GetMethods(flags).SelectMany(static x => Describe(x, x.GetCustomAttributesData())
                             .Concat(Describe(x, x.ReturnParameter.GetCustomAttributesData()))
                             .Concat(x.GetParameters().SelectMany(p => Describe(x.Name + p, p.GetCustomAttributesData())))
@@ -6023,7 +8030,7 @@ public class GeneratedCodeTests
 
                 private static IEnumerable<string> Describe(object member, IList<CustomAttributeData> attributes) =>
                     attributes
-                        .Where(static x => x.AttributeType.Name is not ("NullableAttribute" or "NullableContextAttribute" or "OptionalAttribute"))
+                        .Where(static x => x.AttributeType.Name is not ("NullableAttribute" or "NullableContextAttribute" or "OptionalAttribute" or "CompilerGeneratedAttribute"))
                         .Select(x => member + ": " + x);
 
                 public static string Run()
@@ -6039,7 +8046,419 @@ public class GeneratedCodeTests
         var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
 
         // Assert
-        Assert.Equal("System.Nullable`1[System.Int32] Count: [Library.LabelAttribute(\"count\")], Void Open(): [Library.LabelAttribute(\"open\")]//31", result);
+        Assert.Equal("System.Nullable`1[System.Int32] Count: [Library.LabelAttribute(\"count\")], System.EventHandler Drawn: [Library.LabelAttribute(\"drawn\")], System.EventHandler Erased: [Library.LabelAttribute(\"drawn\")], Void Open(): [Library.LabelAttribute(\"open\")]//46", result);
+    }
+
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void DelegateToForwardsMembersObsoleteAsErrorAndExperimental(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Runtime.Versioning;
+
+            namespace Library;
+
+            public interface IBaseContract
+            {
+                [Obsolete("base", true)]
+                object Read();
+
+                [Experimental("EXP001")]
+                object Peek { get; }
+
+                [Obsolete("base", DiagnosticId = "OLD001")]
+                event Action Closed;
+
+                [SupportedOSPlatform("windows")]
+                object Draw();
+            }
+
+            public interface IContract : IBaseContract
+            {
+                [Obsolete("contract", true)]
+                new string Read();
+
+                [Experimental("EXP001")]
+                new string Peek { get; }
+
+                [Obsolete("contract", true)]
+                new event Action<string> Closed;
+
+                new string Draw();
+
+                int Count { get; [Obsolete("count", true)] set; }
+
+                [Obsolete("index", DiagnosticId = "OLD001")]
+                int this[int index] { get; }
+            }
+            """;
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+            using Library;
+
+            namespace Test;
+
+            public sealed class Contract : IContract
+            {
+                public string Log { get; set; } = string.Empty;
+
+                public int Count { get; set; }
+
+                public int this[int index] => index;
+
+                string IContract.Read() => "read";
+
+                object IBaseContract.Read() => "base read";
+
+                string IContract.Peek => "peek";
+
+                object IBaseContract.Peek => "base peek";
+
+                string IContract.Draw() => "draw";
+
+                object IBaseContract.Draw() => "base draw";
+
+                event Action<string> IContract.Closed { add => Log += "+"; remove => Log += "-"; }
+
+                event Action IBaseContract.Closed { add => Log += "base+"; remove => Log += "base-"; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade(IContract contract) : IContract
+            {
+                [DelegateTo]
+                private readonly IContract contract = contract;
+            }
+
+            #pragma warning disable EXP001
+            [Obsolete]
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var contract = new Contract();
+                    var facade = new Facade(contract);
+                    IBaseContract target = facade;
+                    facade.Closed += static _ => { };
+                    target.Closed -= static () => { };
+                    facade.Count = 2;
+                    return $"{facade.Read()} {target.Read()} {facade.Peek} {target.Peek} {facade.Draw()} {target.Draw()} {contract.Log} {facade.Count} {facade[3]}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
+
+        // Assert
+        Assert.Equal("read base read peek base peek draw base draw +base- 2 3", result);
+    }
+
+    [Fact]
+    public void DelegateToCallsInterfaceWhenMemberOfClassRejectsCallers()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IStore
+            {
+                event Action Changed;
+
+                event Action Renamed;
+
+                int Total { get; }
+
+                int Count { get; set; }
+
+                int Limit { get; }
+
+                int Size { set; }
+
+                int this[int index] { get; }
+
+                int Load();
+
+                T Convert<T>(T value)
+                    where T : class;
+
+                int Preview();
+
+                int Old();
+
+                int Inherited();
+
+                int Direct();
+            }
+
+            public class StoreBase
+            {
+                [Obsolete("Use IStore.", true)]
+                public virtual int Inherited() => 0;
+
+                [Obsolete("Use IStore.", true)]
+                public virtual int Total => 0;
+
+                [Obsolete("Use IStore.", true)]
+                public virtual event Action Renamed
+                {
+                    add { }
+                    remove { }
+                }
+            }
+
+            public partial class Store : StoreBase, IStore
+            {
+                private Action? changed;
+
+                [Obsolete("Use IStore.", true)]
+                public event Action Changed
+                {
+                    add => changed += value;
+                    remove => changed -= value;
+                }
+
+                public int Count { get; [Obsolete("Use IStore.", true)] set; } = 1;
+
+                public int Limit { [Experimental("TEST1")] get; } = 2;
+
+                public int Size { [Obsolete("Use IStore.", true)] get; set; }
+
+                [Obsolete("Use IStore.", true)]
+                public int this[int index] => index;
+
+                [Obsolete("Use IStore.", true)]
+                public partial int Load();
+
+                public partial int Load() => 4;
+
+                [Obsolete("Use IStore.", true)]
+                public T Convert<T>(T value)
+                    where T : class =>
+                    value;
+
+                [Experimental("TEST1")]
+                public int Preview() => 5;
+
+                [Obsolete("Use IStore.", DiagnosticId = "TEST2")]
+                public int Old() => 6;
+
+                public override int Inherited() => 7;
+
+                public override int Total => 9;
+
+                public override event Action Renamed
+                {
+                    add => changed += value;
+                    remove => changed -= value;
+                }
+
+                [Obsolete("Use IStore.")]
+                public int Direct() => 8;
+
+                public void Raise() => changed?.Invoke();
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data : IStore
+            {
+                [DelegateTo]
+                private readonly Store store = new();
+
+                public void Raise() => store.Raise();
+            }
+
+            [GenerateDelegateTo]
+            public partial class GenericData<T>(T store) : IStore
+                where T : Store
+            {
+                [DelegateTo]
+                private readonly T store = store;
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data();
+                    IStore x = data;
+                    IStore y = new GenericData<Store>(new Store());
+                    var raised = 0;
+                    x.Changed += () => raised++;
+                    x.Renamed += () => raised++;
+                    data.Raise();
+                    x.Count++;
+                    return $"{x.Count} {x.Limit} {x[3]} {x.Load()} {x.Convert("a")} {x.Preview()} {x.Old()} {x.Inherited()} {x.Direct()} {raised} {x.Total} {y.Load()}";
+                }
+            }
+            """;
+
+        // Act & Assert
+        Assert.Equal("2 2 3 4 a 5 6 7 8 2 9 4", GeneratorTestHelper.Execute(source));
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
+        Assert.Contains("this.store.Direct()", generated, StringComparison.Ordinal);
+        Assert.Contains("this.store.Size = value", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DelegateToCallsStructDirectlyEvenIfItsMemberRejectsCallers()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ICounter
+            {
+                int Next();
+            }
+
+            public struct Counter : ICounter
+            {
+                private int value;
+
+                [Obsolete("Use ICounter.", true)]
+                public int Next() => ++value;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data : ICounter
+            {
+                [DelegateTo]
+                private Counter counter = new();
+            }
+            """;
+
+        // Act & Assert
+        Assert.Equal(["CS0619"], GeneratorTestHelper.GetProblemIds(source));
+        Assert.Contains("this.counter.Next()", GeneratorTestHelper.GetAllGeneratedSource(source), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DelegateToCallsMemberDirectlyWhenInterfaceMemberHasSameAttribute()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IStore
+            {
+                [Obsolete("Use another.", true)]
+                int Load();
+
+                [Experimental("TEST1")]
+                int Preview();
+
+                [Experimental("TEST1")]
+                int Save();
+            }
+
+            public class Store : IStore
+            {
+                [Obsolete("Use another.", true)]
+                public int Load() => 1;
+
+                [Experimental("TEST1")]
+                public int Preview() => 2;
+
+                [Obsolete("Use IStore.", true)]
+                public int Save() => 3;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data : IStore
+            {
+                [DelegateTo]
+                private readonly Store store = new();
+            }
+
+            public static class Program
+            {
+                public static string Run() => "compiled";
+            }
+            """;
+
+        // Act & Assert
+        Assert.Equal("compiled", GeneratorTestHelper.Execute(source));
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
+        Assert.Contains("this.store.Load()", generated, StringComparison.Ordinal);
+        Assert.Contains("this.store.Preview()", generated, StringComparison.Ordinal);
+        Assert.Contains("((global::Test.IStore)this.store).Save()", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DelegateToCopiesOnlyObsoleteAndExperimentalToExplicitImplementation()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Runtime.Versioning;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IBaseContract
+            {
+                [Obsolete("read"), SupportedOSPlatform("windows"), RequiresPreviewFeatures]
+                object Read([StringSyntax("Regex")] string pattern, [ConstantExpected] int count);
+
+                [Experimental("EXP001"), UnsupportedOSPlatform("browser"), StringSyntax("Json")]
+                object Text { get; }
+
+                [Obsolete("closed"), SupportedOSPlatform("windows")]
+                event Action Closed;
+            }
+
+            public interface IContract : IBaseContract
+            {
+                new string Read(string pattern, int count);
+
+                new string Text { get; }
+
+                new event Action<string> Closed;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade(IContract contract) : IContract
+            {
+                [DelegateTo]
+                private readonly IContract contract = contract;
+            }
+            """;
+
+        // Act
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source).ReplaceLineEndings("\n");
+
+        // Assert
+        Assert.Contains("    }\n\n    [global::System.ObsoleteAttribute(\"read\")]\n    object global::Test.IBaseContract.Read(string pattern, int count)\n", generated, StringComparison.Ordinal);
+        Assert.Contains("    }\n\n    [global::System.Diagnostics.CodeAnalysis.ExperimentalAttribute(\"EXP001\")]\n    object global::Test.IBaseContract.Text\n", generated, StringComparison.Ordinal);
+        Assert.Contains("    }\n\n    [global::System.ObsoleteAttribute(\"closed\")]\n    event global::System.Action global::Test.IBaseContract.Closed\n", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -6259,6 +8678,128 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("11 5 1 2 explicit", result);
+    }
+
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.OtherFrameworkProject)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void DelegateToKeepsNullAnnotationsOfProperty(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            #nullable enable
+            using System.Diagnostics.CodeAnalysis;
+
+            namespace Library;
+
+            public interface IContract
+            {
+                [AllowNull]
+                string Name { get; set; }
+
+                [DisallowNull]
+                string? Key { get; set; }
+
+                [MaybeNull]
+                string Text { get; }
+
+                [NotNull]
+                string? Id { get; }
+
+                [NotNull]
+                int? Size { get; }
+
+                int Count { get; set; }
+
+                string? this[string? key]
+                {
+                    [return: NotNullIfNotNull(nameof(key))]
+                    get;
+                    set;
+                }
+            }
+
+            public sealed class Contract : IContract
+            {
+                private string name = "none";
+
+                [AllowNull]
+                public string Name
+                {
+                    get => name;
+                    set => name = value ?? "null";
+                }
+
+                [DisallowNull]
+                public string? Key { get; set; }
+
+                [MaybeNull]
+                public string Text => null!;
+
+                [NotNull]
+                public string? Id => "id";
+
+                [NotNull]
+                public int? Size => 3;
+
+                public int Count { get; set; }
+
+                public string? this[string? key]
+                {
+                    [return: NotNullIfNotNull(nameof(key))]
+                    get => key;
+                    set => name = value ?? "empty";
+                }
+            }
+            """;
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Linq;
+            using System.Reflection;
+
+            using BunnyTail.CommonCode;
+
+            using Library;
+
+            namespace Test;
+
+            [GenerateDelegateTo]
+            public partial class Facade(IContract inner) : IContract
+            {
+                [DelegateTo]
+                private readonly IContract inner = inner;
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade(new Contract());
+                    facade.Name = null;
+                    facade.Key = "key";
+                    facade.Count = facade.Size.Value;
+                    return facade.Name + "/" + facade.Key?.Length + "/" + (facade.Text is null) + "/" + facade.Id.Length + "/" + facade.Count + "/" + facade["key"].Length + "/" +
+                           (Describe(typeof(Facade)) == Describe(typeof(IContract)));
+                }
+
+                private static string Describe(Type type) =>
+                    String.Join(";", type.GetProperties().OrderBy(x => x.Name).Select(x =>
+                        x.Name + ":" + GetNames(x) + ":" + GetNames(x.GetMethod?.ReturnParameter) + ":" + GetNames(x.SetMethod?.GetParameters()[^1])));
+
+                private static string GetNames(ICustomAttributeProvider? provider) =>
+                    String.Join(",", provider?.GetCustomAttributes(false).Select(x => x.GetType()).Where(x => x.Namespace == "System.Diagnostics.CodeAnalysis").Select(x => x.Name) ?? []);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
+
+        // Assert
+        Assert.Equal("null/3/True/2/3/3/True", result);
     }
 
     [Fact]
@@ -6729,6 +9270,7 @@ public class GeneratedCodeTests
         // Arrange
         const string source =
             """
+            #pragma warning disable BTCC0404
             using System;
             using BunnyTail.CommonCode;
 
@@ -6799,6 +9341,1011 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("True/False/r/x", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsEachInterfaceToItsMember()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                string Name { get; }
+
+                string this[int index] { get; }
+
+                void Close();
+
+                event EventHandler? Closed;
+            }
+
+            public interface IWriter
+            {
+                string Name { get; }
+
+                string this[int index] { get; }
+
+                void Close();
+
+                event EventHandler? Closed;
+            }
+
+            public interface ICounter
+            {
+                int Close();
+            }
+
+            public sealed class Part(string name) : IReader, IWriter, ICounter
+            {
+                public string Name => name;
+
+                public string this[int index] => name + index;
+
+                public void Close() => Program.Log.Add(name + ".Close");
+
+                int ICounter.Close() => name.Length;
+
+                public event EventHandler? Closed
+                {
+                    add => Program.Log.Add(name + ".add");
+                    remove => Program.Log.Add(name + ".remove");
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Channel : IReader, IWriter, ICounter
+            {
+                [DelegateTo]
+                private readonly IReader reader = new Part("r");
+
+                [DelegateTo]
+                private static readonly IWriter writer = new Part("w");
+
+                [DelegateTo]
+                private ICounter Counter { get; } = new Part("counter");
+            }
+
+            [GenerateDelegateTo]
+            public readonly partial struct ValueChannel() : IReader, IWriter
+            {
+                [DelegateTo]
+                private readonly IReader reader = new Part("r");
+
+                [DelegateTo]
+                private readonly IWriter writer = new Part("w");
+            }
+
+            public static class Program
+            {
+                public static List<string> Log { get; } = [];
+
+                public static string Run()
+                {
+                    var channel = new Channel();
+                    channel.Close();
+                    Use(channel, channel);
+                    var value = new ValueChannel();
+                    Use(value, value);
+                    return ((ICounter)channel).Close() + "/" + channel.Name + "/" + String.Join(",", Log);
+                }
+
+                private static void Use(IReader reader, IWriter writer)
+                {
+                    reader.Close();
+                    reader.Closed += static (_, _) => { };
+                    writer.Close();
+                    writer.Closed += static (_, _) => { };
+                    writer.Closed -= static (_, _) => { };
+                    Log.Add(reader.Name + reader[1] + writer.Name + writer[2]);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("7/r/r.Close,r.Close,r.add,w.Close,w.add,w.remove,rr1ww2,r.Close,r.add,w.Close,w.add,w.remove,rr1ww2", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsEachInterfaceToItsGenericMember()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IFirst
+            {
+                object Get<T>(T value);
+
+                T? Pick<T>(T? value);
+
+                T? Reference<T>(T? value)
+                    where T : class;
+
+                T? Value<T>(T? value)
+                    where T : struct;
+
+                T? Derived<T, TBase>(T? value, TBase item)
+                    where T : TBase
+                    where TBase : class;
+            }
+
+            public interface ISecond
+            {
+                string Get<T>(T value);
+
+                T? Pick<T>(T? value);
+
+                T? Reference<T>(T? value)
+                    where T : class;
+
+                T? Value<T>(T? value)
+                    where T : struct;
+
+                T? Derived<T, TBase>(T? value, TBase item)
+                    where T : TBase
+                    where TBase : class;
+            }
+
+            public sealed class First : IFirst
+            {
+                public object Get<T>(T value) => "f" + value;
+
+                public T? Pick<T>(T? value) => value;
+
+                public T? Reference<T>(T? value)
+                    where T : class => value;
+
+                public T? Value<T>(T? value)
+                    where T : struct => value;
+
+                public T? Derived<T, TBase>(T? value, TBase item)
+                    where T : TBase
+                    where TBase : class => value;
+            }
+
+            public sealed class Second : ISecond
+            {
+                public string Get<T>(T value) => "s" + value;
+
+                public T? Pick<T>(T? value) => default;
+
+                public T? Reference<T>(T? value)
+                    where T : class => null;
+
+                public T? Value<T>(T? value)
+                    where T : struct => null;
+
+                public T? Derived<T, TBase>(T? value, TBase item)
+                    where T : TBase
+                    where TBase : class => default;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade<T> : IFirst, ISecond
+            {
+                [DelegateTo]
+                private readonly First first = new();
+
+                [DelegateTo]
+                private readonly Second second = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    IFirst first = new Facade<int>();
+                    ISecond second = new Facade<int>();
+                    return first.Get(1) + "," + first.Pick(2) + "," + first.Reference("x") + "," + first.Value<int>(3) + "," + first.Derived("y", (object)4) + "/" +
+                           second.Get(1) + "," + second.Pick(2) + "," + second.Reference("x") + "," + second.Value<int>(3) + "," + second.Derived("y", (object)4);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("f1,2,x,3,y/s1,0,,,", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsEachInterfaceToItsImplementation()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IFoo
+            {
+                string Name { get; }
+
+                string this[int index] { get; }
+
+                string Get();
+
+                object Make<T>(T value);
+
+                event EventHandler? Changed;
+            }
+
+            public interface IBar
+            {
+                string Name { get; }
+
+                string this[int index] { get; }
+
+                string Get();
+
+                string Make<T>(T value);
+
+                event EventHandler? Changed;
+            }
+
+            public interface IBoth : IFoo, IBar
+            {
+                new string Get();
+            }
+
+            public sealed class Part : IBoth
+            {
+                string IFoo.Name => "foo";
+
+                string IBar.Name => "bar";
+
+                string IFoo.this[int index] => "foo" + index;
+
+                string IBar.this[int index] => "bar" + index;
+
+                string IFoo.Get() => "foo";
+
+                string IBar.Get() => "bar";
+
+                public string Get() => "both";
+
+                object IFoo.Make<T>(T value) => "foo" + value;
+
+                string IBar.Make<T>(T value) => "bar" + value;
+
+                event EventHandler? IFoo.Changed
+                {
+                    add => Program.Log += "foo;";
+                    remove => Program.Log += "foo;";
+                }
+
+                event EventHandler? IBar.Changed
+                {
+                    add => Program.Log += "bar;";
+                    remove => Program.Log += "bar;";
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class ByClass : IBoth
+            {
+                [DelegateTo]
+                private readonly Part part = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class ByInterface : IBoth
+            {
+                [DelegateTo]
+                private readonly IBoth part = new Part();
+            }
+
+            [GenerateDelegateTo]
+            public partial class ByTypeParameter<T>(T part) : IFoo, IBar
+                where T : IFoo, IBar
+            {
+                [DelegateTo]
+                private readonly T part = part;
+            }
+
+            public static class Program
+            {
+                public static string Log { get; set; } = "";
+
+                public static string Run()
+                {
+                    var byClass = new ByClass();
+                    var byInterface = new ByInterface();
+                    var byTypeParameter = new ByTypeParameter<Part>(new Part());
+                    return byClass.Get() + byInterface.Get() + "/" +
+                           Use(byClass, byClass) + "/" + Use(byInterface, byInterface) + "/" + Use(byTypeParameter, byTypeParameter) + "/" + Log;
+                }
+
+                private static string Use(IFoo foo, IBar bar)
+                {
+                    foo.Changed += static (_, _) => { };
+                    bar.Changed -= static (_, _) => { };
+                    return foo.Get() + foo.Name + foo[1] + foo.Make(2) + "," + bar.Get() + bar.Name + bar[1] + bar.Make(2);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("bothboth/foofoofoo1foo2,barbarbar1bar2/foofoofoo1foo2,barbarbar1bar2/foofoofoo1foo2,barbarbar1bar2/foo;bar;foo;bar;foo;bar;", result);
+    }
+
+    [Fact]
+    public void DelegateToUsesMemberTheTypeAlreadyHasForAllInterfaces()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader : IDisposable
+            {
+                void Close();
+
+                string Name { get; }
+            }
+
+            public interface IWriter : IDisposable
+            {
+                void Close();
+
+                string Name { get; }
+            }
+
+            public sealed class Part(string name) : IReader, IWriter
+            {
+                public string Name => name;
+
+                public void Close() => Program.Log.Add(name + ".Close");
+
+                public void Dispose() => Program.Log.Add(name + ".Dispose");
+            }
+
+            [GenerateDelegateTo]
+            public partial class Channel : IReader, IWriter
+            {
+                [DelegateTo]
+                private readonly IReader reader = new Part("r");
+
+                [DelegateTo]
+                private readonly IWriter writer = new Part("w");
+
+                string IWriter.Name => "hand";
+
+                public void Close()
+                {
+                    reader.Close();
+                    writer.Close();
+                }
+
+                public void Dispose()
+                {
+                    writer.Dispose();
+                    reader.Dispose();
+                }
+            }
+
+            public static class Program
+            {
+                public static List<string> Log { get; } = [];
+
+                public static string Run()
+                {
+                    using (var channel = new Channel())
+                    {
+                        ((IWriter)channel).Close();
+                        Log.Add(((IWriter)channel).Name + channel.Name);
+                    }
+
+                    return String.Join(",", Log);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("r.Close,w.Close,handr,w.Dispose,r.Dispose", result);
+    }
+
+    [Fact]
+    public void DelegateToGeneratesFirstMemberWhenInterfaceIsNotImplemented()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public sealed class First : IEquatable<int>
+            {
+                public bool Equals(int other) => other == 1;
+            }
+
+            public interface IMatcher
+            {
+                bool Equals(int other);
+
+                bool Match(int other);
+            }
+
+            public sealed class Second : IMatcher
+            {
+                public bool Equals(int other) => other == 2;
+
+                public bool Match(int other) => other == 2;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade
+            {
+                [DelegateTo]
+                private readonly First first = new();
+
+                [DelegateTo]
+                private readonly Second second = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    return facade.Equals(1) + "/" + facade.Equals(2) + "/" + facade.Match(2);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True/False/True", result);
+    }
+
+    [Fact]
+    public void DelegateToSkipsInterfaceTheTypeCannotAccess()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IShown
+            {
+                string Show();
+            }
+
+            public partial class Outer
+            {
+                private interface IHidden
+                {
+                    void Hide();
+
+                    string Text { get; }
+                }
+
+                public sealed class Part : IHidden, IShown
+                {
+                    void IHidden.Hide()
+                    {
+                    }
+
+                    string IHidden.Text => "";
+
+                    public string Show() => "shown";
+                }
+
+                [GenerateDelegateTo]
+                public partial class Inner : IHidden, IShown
+                {
+                    [DelegateTo]
+                    private readonly Part part = new();
+                }
+
+                public static bool IsHidden(object value) => value is IHidden { Text: "" };
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IShown
+            {
+                [DelegateTo]
+                private readonly Outer.Part part = new();
+            }
+
+            public static class Program
+            {
+                public static string Run() => new Facade().Show() + "/" + new Outer.Inner().Show() + "/" + Outer.IsHidden(new Outer.Inner());
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("shown/shown/True", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsInterfacesOfSameTypeSeparately()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                int Position { get; }
+
+                void Move();
+            }
+
+            public interface IWriter
+            {
+                int Position { get; set; }
+
+                void Move();
+            }
+
+            public sealed class Part : IReader, IWriter
+            {
+                public int Position { get; set; }
+
+                public void Move() => Position++;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Single : IReader, IWriter
+            {
+                [DelegateTo]
+                private readonly Part part = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class Pair : IReader, IWriter
+            {
+                [DelegateTo(InterfaceType = typeof(IReader))]
+                private readonly Part reader = new();
+
+                [DelegateTo(InterfaceType = typeof(IWriter))]
+                private readonly Part writer = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var single = new Single();
+                    var pair = new Pair();
+                    return Use(single, single) + "/" + Use(pair, pair);
+                }
+
+                private static string Use(IReader reader, IWriter writer)
+                {
+                    writer.Position = 5;
+                    reader.Move();
+                    writer.Move();
+                    return reader.Position + "," + writer.Position;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("7,7/1,6", result);
+    }
+
+    [Fact]
+    public void DelegateToUpdatesStructOfEachInterface()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                int Position { get; }
+
+                int this[int index] { get; set; }
+
+                void Move();
+            }
+
+            public interface IWriter
+            {
+                int Position { get; }
+
+                int this[int index] { get; set; }
+
+                void Move();
+            }
+
+            public struct ReaderCounter : IReader
+            {
+                public int Position { get; private set; }
+
+                public int this[int index]
+                {
+                    get => Position + index;
+                    set => Position = value;
+                }
+
+                public void Move() => Position++;
+            }
+
+            public struct WriterCounter : IWriter
+            {
+                public int Position { get; private set; }
+
+                public int this[int index]
+                {
+                    get => Position + index;
+                    set => Position = value;
+                }
+
+                public void Move() => Position += 10;
+            }
+
+            public struct SharedCounter(int[] values) : IWriter
+            {
+                public int Position => values[0];
+
+                public int this[int index]
+                {
+                    get => values[index];
+                    set => values[index] = value;
+                }
+
+                public void Move() => values[0]++;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Counters : IReader, IWriter
+            {
+                [DelegateTo]
+                private ReaderCounter reader;
+
+                [DelegateTo]
+                private WriterCounter writer;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Counters<TReader, TWriter> : IReader, IWriter
+                where TReader : IReader, new()
+                where TWriter : IWriter, new()
+            {
+                [DelegateTo]
+                private TReader reader = new();
+
+                [DelegateTo]
+                private TWriter writer = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class SharedCounters : IReader, IWriter
+            {
+                [DelegateTo]
+                private ReaderCounter reader;
+
+                [DelegateTo]
+                private SharedCounter Writer { get; } = new([0]);
+            }
+
+            [GenerateDelegateTo]
+            public partial class ReadOnlyCounters : IReader, IWriter
+            {
+                [DelegateTo]
+                private ReaderCounter reader;
+
+                [DelegateTo]
+                private readonly SharedCounter writer = new([0]);
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var counters = new Counters();
+                    var generic = new Counters<ReaderCounter, WriterCounter>();
+                    var shared = new SharedCounters();
+                    var readOnly = new ReadOnlyCounters();
+                    return Use(counters, counters) + "/" + Use(generic, generic) + "/" + Use(shared, shared) + "/" + Use(readOnly, readOnly);
+                }
+
+                private static string Use(IReader reader, IWriter writer)
+                {
+                    reader.Move();
+                    writer.Move();
+                    var moved = reader.Position + "," + writer.Position;
+                    reader[0] = 5;
+                    writer[0] = 6;
+                    return moved + "," + reader.Position + "," + writer.Position;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("1,10,5,6/1,10,5,6/1,1,5,6/1,1,5,6", result);
+    }
+
+    [Fact]
+    public void DelegateToCallsImplementationHiddenByMemberOfDerivedType()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                string Name { get; }
+
+                string Get(int value);
+
+                string Text(int value);
+            }
+
+            public interface IWriter
+            {
+                string Name { get; }
+
+                string Get(int value);
+
+                string Text(int value);
+            }
+
+            public class Reader : IReader
+            {
+                public string Name => "reader";
+
+                public string Get(int value) => "reader" + value;
+
+                public virtual string Text(int value) => "reader" + value;
+            }
+
+            public class Part : Reader, IWriter
+            {
+                public new string Name => "part";
+
+                public new string Get(int value) => "part" + value;
+
+                public override string Text(int value) => "part" + value;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IReader, IWriter
+            {
+                [DelegateTo]
+                private readonly Part part = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class ReaderFacade : IReader
+            {
+                [DelegateTo(InterfaceType = typeof(IReader))]
+                private readonly Part part = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    IReader reader = facade;
+                    IWriter writer = facade;
+                    IReader only = new ReaderFacade();
+                    return reader.Name + reader.Get(1) + reader.Text(2) + "/" + writer.Name + writer.Get(1) + writer.Text(2) + "/" + only.Name + only.Get(1) + only.Text(2);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("readerreader1part2/partpart1part2/readerreader1part2", result);
+    }
+
+    [Fact]
+    public void DelegateToCallsInterfaceImplementedByConstraintOfTypeParameter()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ICounter
+            {
+                int Count { get; }
+
+                int Next();
+            }
+
+            public class Unrelated
+            {
+                public int Count => 100;
+
+                public int Next() => 100;
+            }
+
+            public class Counter : Unrelated, ICounter
+            {
+                int ICounter.Count => 1;
+
+                int ICounter.Next() => 2;
+            }
+
+            public class Middle : Unrelated;
+
+            public class MiddleCounter : Middle, ICounter
+            {
+                int ICounter.Count => 3;
+
+                int ICounter.Next() => 4;
+            }
+
+            [GenerateDelegateTo]
+            public partial class ByClass<T>(T inner) : ICounter
+                where T : Counter
+            {
+                [DelegateTo]
+                private readonly T inner = inner;
+            }
+
+            [GenerateDelegateTo]
+            public partial class ByInterface<T>(T inner) : ICounter
+                where T : Middle, ICounter
+            {
+                [DelegateTo]
+                private readonly T inner = inner;
+            }
+
+            [GenerateDelegateTo]
+            public partial class ByTypeParameter<T, TBase>(T inner) : ICounter
+                where T : TBase
+                where TBase : Counter
+            {
+                [DelegateTo]
+                private readonly T inner = inner;
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    Use(new ByClass<Counter>(new Counter())) + "/" +
+                    Use(new ByInterface<MiddleCounter>(new MiddleCounter())) + "/" +
+                    Use(new ByTypeParameter<Counter, Counter>(new Counter()));
+
+                private static string Use(ICounter counter) => counter.Count + "," + counter.Next();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("1,2/3,4/1,2", result);
+    }
+
+    [Fact]
+    public void DelegateToLeavesInterfaceDeclaredOnlyByBaseToBase()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                string Name { get; }
+            }
+
+            public interface IWriter
+            {
+                string Name { get; }
+            }
+
+            public interface IDerivedWriter : IWriter
+            {
+            }
+
+            public sealed class Part(string name) : IReader, IDerivedWriter
+            {
+                public string Name => name;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Generated : IReader, IWriter
+            {
+                [DelegateTo]
+                private readonly IReader first = new Part("first");
+
+                [DelegateTo]
+                private readonly IWriter second = new Part("second");
+            }
+
+            [GenerateDelegateTo]
+            public partial class Silent : Generated
+            {
+                [DelegateTo]
+                private readonly IReader third = new Part("third");
+
+                [DelegateTo]
+                private readonly IWriter fourth = new Part("fourth");
+            }
+
+            [GenerateDelegateTo]
+            public partial class Again : Generated, IReader, IDerivedWriter
+            {
+                [DelegateTo]
+                private readonly IReader third = new Part("third");
+
+                [DelegateTo]
+                private readonly IWriter fourth = new Part("fourth");
+            }
+
+            [GenerateDelegateTo]
+            public partial class Direct : Generated, IReader, IWriter
+            {
+                [DelegateTo]
+                private readonly IReader third = new Part("third");
+
+                [DelegateTo]
+                private readonly IWriter fourth = new Part("fourth");
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
+
+        // Assert
+        Assert.Empty(problems);
+        Assert.Equal(4, generated.Split(" global::Test.IWriter.Name").Length);
     }
 
     [Fact]
@@ -6928,6 +10475,269 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("base/core/manual/core", result);
+    }
+
+    [Fact]
+    public void DelegateToImplementsMemberHiddenByStaticMember()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IFactory
+            {
+                int Count { get; }
+
+                string Create(int id);
+            }
+
+            public class Factory : IFactory
+            {
+                public int Count => 3;
+
+                public string Create(int id) => "factory" + id;
+            }
+
+            public class Base
+            {
+                public static int Count => 9;
+
+                public static string Create(int id) => "base" + id;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Derived : Base, IFactory
+            {
+                [DelegateTo]
+                private readonly Factory inner = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IFactory
+            {
+                [DelegateTo]
+                private readonly IFactory inner = new Factory();
+
+                public static string Create(int id) => "facade" + id;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Comparer : IEqualityComparer
+            {
+                [DelegateTo]
+                private readonly StringComparer inner = StringComparer.OrdinalIgnoreCase;
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    IFactory derived = new Derived();
+                    IFactory facade = new Facade();
+                    IEqualityComparer comparer = new Comparer();
+                    return derived.Create(1) + derived.Count + "/" + facade.Create(2) + facade.Count + "/" +
+                           Derived.Create(3) + Facade.Create(4) + "/" +
+                           comparer.Equals("a", "A") + (comparer.GetHashCode("a") == comparer.GetHashCode("A"));
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("factory13/factory23/base3facade4/TrueTrue", result);
+    }
+
+    [Fact]
+    public void DelegateToForwardsObjectMembersOfInterface()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IValue
+            {
+                bool Equals(object? other);
+
+                int GetHashCode();
+
+                string? ToString();
+            }
+
+            public class Value : IValue
+            {
+                public override bool Equals(object? other) => true;
+
+                public override int GetHashCode() => 5;
+
+                public override string ToString() => "value";
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IValue
+            {
+                [DelegateTo]
+                private readonly IValue inner = new Value();
+            }
+
+            [GenerateDelegateTo]
+            public partial struct FacadeStruct(Value inner) : IValue
+            {
+                [DelegateTo]
+                private readonly Value inner = inner;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade<T>(T inner) : IValue
+                where T : IValue
+            {
+                [DelegateTo]
+                private readonly T inner = inner;
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var facade = new Facade();
+                    return Use(facade) + "/" + Use(new FacadeStruct(new Value())) + "/" + Use(new Facade<Value>(new Value())) + "/" +
+                           facade.ToString() + "," + facade.Equals(null);
+                }
+
+                private static string Use(IValue value) => value.ToString() + "," + value.Equals(null) + "," + value.GetHashCode();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("value,True,5/value,True,5/value,True,5/Test.Facade,False", result);
+    }
+
+    [Fact]
+    public void DelegateToUsesObjectMembersOfTypeItself()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IValue
+            {
+                bool Equals(object? other);
+
+                int GetHashCode();
+
+                string? ToString();
+            }
+
+            public class Value : IValue
+            {
+                public override bool Equals(object? other) => true;
+
+                public override int GetHashCode() => 5;
+
+                public override string ToString() => "value";
+            }
+
+            [GenerateDelegateTo]
+            [GenerateToString]
+            public partial class WithToString : IValue
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+
+                public int Id => 1;
+            }
+
+            [GenerateDelegateTo]
+            [GenerateEquality]
+            public partial class WithEquality : IValue
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+
+                public int Id => 2;
+            }
+
+            [GenerateToString]
+            [GenerateEquality]
+            public partial class Base
+            {
+                public int Id => 3;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Derived : Base, IValue
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial record Record : IValue
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+
+                public int Id => 4;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Written : IValue
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+
+                public override string ToString() => "written";
+            }
+
+            public class ImplementedBase : IValue;
+
+            [GenerateDelegateTo]
+            public partial class ImplementedByBase : ImplementedBase
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class NotImplemented
+            {
+                [DelegateTo]
+                private readonly Value inner = new();
+
+                public int Id => 5;
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    Use(new WithToString()) + "/" + Use(new WithEquality()) + "/" + Use(new Derived()) + "/" + Use(new Record()) + "/" + Use(new Written()) + "/" +
+                    Use(new ImplementedByBase()) + "/" + new NotImplemented().Equals(null);
+
+                private static string Use(IValue value) => value.ToString() + "," + value.Equals(null);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("WithToString { Id = 1 },True/value,False/Base { Id = 3 },False/Record { Id = 4 },False/written,True/Test.ImplementedByBase,False/False", result);
     }
 
     [Fact]
@@ -7119,6 +10929,7 @@ public class GeneratedCodeTests
             $$"""
             using System;
             using System.Collections.Generic;
+            using System.Diagnostics.CodeAnalysis;
             using BunnyTail.CommonCode;
 
             namespace Test;
@@ -7130,6 +10941,11 @@ public class GeneratedCodeTests
                     First,
                     Second
                 }
+            }
+
+            [AttributeUsage(AttributeTargets.GenericParameter)]
+            public sealed class LabelAttribute : Attribute
+            {
             }
 
             public interface IMapper<TSource>
@@ -7146,6 +10962,8 @@ public class GeneratedCodeTests
                 (T Value, T2 Other) Pair<T, T2>(T value, T2 other);
 
                 string Many<T, T1>(T T2, T1 T3, int T4, int T5, int T6, int T7, int T8, int T9, int T10);
+
+                string Describe<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] T, [Label] T1, @class>();
             }
 
             public sealed class Mapper<TSource> : IMapper<TSource>
@@ -7166,6 +10984,8 @@ public class GeneratedCodeTests
                 public (T Value, T2 Other) Pair<T, T2>(T value, T2 other) => (value, other);
 
                 public string Many<T, T1>(T T2, T1 T3, int T4, int T5, int T6, int T7, int T8, int T9, int T10) => typeof(T).Name + typeof(T1).Name;
+
+                public string Describe<T, T1, @class>() => typeof(T).Name + typeof(T1).Name + typeof(@class).Name;
             }
 
             [GenerateDelegateTo]
@@ -7182,7 +11002,7 @@ public class GeneratedCodeTests
                     var facade = new Facade<string, int>();
                     var items = new List<int> { 1 };
                     return (facade.Map(new[] { 2, 3 }, items) is null) + " " + items.Count + " " + facade.Text<Uri>("n") + " " + facade.T2<int>() + " " +
-                           facade.Pair(1, "a") + " " + facade.Many('a', 1, 4, 5, 6, 7, 8, 9, 10);
+                           facade.Pair(1, "a") + " " + facade.Many('a', 1, 4, 5, 6, 7, 8, 9, 10) + " " + facade.Describe<Uri, int, string>();
                 }
             }
             """;
@@ -7192,12 +11012,13 @@ public class GeneratedCodeTests
         var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
 
         // Assert
-        Assert.Equal("True 3 nUriTrue 0Second3 (1, a) CharInt32", result);
+        Assert.Equal("True 3 nUriTrue 0Second3 (1, a) CharInt32 UriInt32String", result);
         Assert.Contains("T Map<T2, U>(T2 value, global::System.Collections.Generic.List<U> items)", generated, StringComparison.Ordinal);
         Assert.Contains("string Text<T3>(string value, T3 T2 = default!)", generated, StringComparison.Ordinal);
         Assert.Contains("string T2<T3>(T3 value = default!, global::Test.Holder<T3>.Kind kind = (global::Test.Holder<T3>.Kind)(1), int count = 3)", generated, StringComparison.Ordinal);
         Assert.Contains("(T3 Value, T2 Other) Pair<T3, T2>(T3 value, T2 other)", generated, StringComparison.Ordinal);
         Assert.Contains("string Many<T11, T12>(T11 T2, T12 T3, ", generated, StringComparison.Ordinal);
+        Assert.Contains("mapper.Describe<T2, T11, @class>()", generated, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -7251,6 +11072,681 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("Int32/String Int32/String", result);
+    }
+
+    [Fact]
+    public void DelegateToUpdatesValueOfTypeParameter()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                int Count { get; set; }
+
+                int this[int index] { get; set; }
+
+                event Action Changed;
+
+                int Next();
+
+                ref int Find(ref int value, out int count);
+
+                T Echo<T>(T value)
+                    where T : class;
+            }
+
+            public interface IWriter
+            {
+                int Count { get; set; }
+
+                int this[int index] { get; set; }
+
+                event Action Changed;
+
+                int Next();
+
+                ref int Find(ref int value, out int count);
+
+                T Echo<T>(T value)
+                    where T : class;
+            }
+
+            public struct Counter : IReader, IWriter
+            {
+                private int count;
+
+                public int Count
+                {
+                    get => count;
+                    set => count = value;
+                }
+
+                public int this[int index]
+                {
+                    get => count + index;
+                    set => count = value + index;
+                }
+
+                public event Action Changed
+                {
+                    add => count++;
+                    remove => count--;
+                }
+
+                public int Next() => ++count;
+
+                public ref int Find(ref int value, out int count)
+                {
+                    count = ++this.count;
+                    return ref value;
+                }
+
+                public T Echo<T>(T value)
+                    where T : class
+                {
+                    count++;
+                    return value;
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class StructData<T> : IReader, IWriter
+                where T : struct, IReader, IWriter
+            {
+                [DelegateTo]
+                private T inner = default;
+            }
+
+            [GenerateDelegateTo]
+            public partial class AnyData<T> : IReader, IWriter
+                where T : IReader, IWriter
+            {
+                [DelegateTo]
+                private T inner;
+
+                public AnyData(T inner)
+                {
+                    this.inner = inner;
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class NullableData<T> : IReader, IWriter
+                where T : IReader, IWriter
+            {
+                [DelegateTo]
+                private T? inner;
+
+                public NullableData(T inner)
+                {
+                    this.inner = inner;
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial struct ValueData<T> : IReader, IWriter
+                where T : struct, IReader, IWriter
+            {
+                [DelegateTo]
+                private T inner;
+            }
+
+            [GenerateDelegateTo]
+            public partial class StaticData<T> : IReader, IWriter
+                where T : struct, IReader, IWriter
+            {
+                [DelegateTo]
+                private static T inner;
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    Use(new StructData<Counter>()) + " " +
+                    Use(new AnyData<Counter>(default)) + " " +
+                    Use(new NullableData<Counter>(default)) + " " +
+                    Use(new ValueData<Counter>()) + " " +
+                    Use(new StaticData<Counter>());
+
+                private static string Use(object target)
+                {
+                    var reader = (IReader)target;
+                    reader.Next();
+                    reader.Count += 10;
+                    reader[1] += 1;
+                    reader.Changed += static () => { };
+                    var value = 1;
+                    reader.Find(ref value, out var count) = 7;
+                    return reader.Echo("a") + reader.Next() + "," + count + "," + value + "," + ((IWriter)target).Next();
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("a18,16,7,19 a18,16,7,19 a18,16,7,19 a18,16,7,19 a18,16,7,19", result);
+    }
+
+    [Fact]
+    public void DelegateToUpdatesStructImplementingInterfaceExplicitly()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface ICounter
+            {
+                int Count { get; set; }
+
+                [UnscopedRef]
+                ref int Value { get; }
+
+                int Next();
+
+                Span<int> Slice(Span<int> values);
+            }
+
+            public struct Counter : ICounter
+            {
+                private int count;
+
+                int ICounter.Count
+                {
+                    get => count;
+                    set => count = value;
+                }
+
+                [UnscopedRef]
+                ref int ICounter.Value => ref count;
+
+                int ICounter.Next() => ++count;
+
+                Span<int> ICounter.Slice(Span<int> values) => values[count..];
+            }
+
+            public ref struct RefCounter : ICounter
+            {
+                private int count;
+
+                int ICounter.Count
+                {
+                    get => count;
+                    set => count = value;
+                }
+
+                [UnscopedRef]
+                ref int ICounter.Value => ref count;
+
+                int ICounter.Next() => ++count;
+
+                Span<int> ICounter.Slice(Span<int> values) => values[count..];
+            }
+
+            [GenerateDelegateTo]
+            public partial struct StructData : ICounter
+            {
+                [DelegateTo]
+                private Counter inner;
+            }
+
+            [GenerateDelegateTo]
+            public ref partial struct RefStructData : ICounter
+            {
+                [DelegateTo]
+                private RefCounter inner;
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    Use(new StructData()) + " " + Use(new RefStructData());
+
+                private static string Use<T>(T counter)
+                    where T : ICounter, allows ref struct
+                {
+                    counter.Next();
+                    counter.Count += 1;
+                    counter.Value += 1;
+                    int[] values = [1, 2, 3, 4, 5];
+                    return counter.Next() + "," + counter.Slice(values).Length;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("4,1 4,1", result);
+    }
+
+    [Fact]
+    public void DelegateToCallsMemberOfInterfaceInsteadOfOtherOverload()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Threading;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                string Get(int id);
+
+                string Log(string value);
+
+                string Add(int value);
+
+                string this[int index] { get; }
+            }
+
+            public interface IWriter : IReader
+            {
+                string Get(int id, CancellationToken cancel = default);
+
+                string Log<T>(T value);
+
+                string Add(params int[] values);
+
+                string this[long index] { get; }
+            }
+
+            public class Writer : IWriter
+            {
+                public string Get(int id) => "get";
+
+                public string Get(int id, CancellationToken cancel = default) => "other";
+
+                public string Log(string value) => "log";
+
+                public string Log<T>(T value) => "other";
+
+                public string Add(int value) => "add";
+
+                public string Add(params int[] values) => "other";
+
+                public string this[int index] => "item";
+
+                public string this[long index] => "other";
+            }
+
+            public abstract class ReaderBase : IReader
+            {
+                public abstract string Get(int id);
+
+                public abstract string Log(string value);
+
+                public abstract string Add(int value);
+
+                public abstract string this[int index] { get; }
+            }
+
+            public class Reader : ReaderBase, IReader
+            {
+                public override string Get(int id) => "get";
+
+                public string Get(int id, CancellationToken cancel = default) => "other";
+
+                public override string Log(string value) => "log";
+
+                public string Log<T>(T value) => "other";
+
+                public override string Add(int value) => "add";
+
+                public string Add(params int[] values) => "other";
+
+                public override string this[int index] => "item";
+
+                public string this[long index] => "other";
+            }
+
+            [GenerateDelegateTo]
+            public partial class InterfaceData : IWriter
+            {
+                [DelegateTo]
+                private readonly IWriter inner = new Writer();
+            }
+
+            [GenerateDelegateTo]
+            public partial class ClassData : IReader
+            {
+                [DelegateTo]
+                private readonly Reader inner = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class GenericData<T> : IReader
+                where T : Reader, new()
+            {
+                [DelegateTo]
+                private readonly T inner = new();
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    Use(new InterfaceData()) + " " + Use(new ClassData()) + " " + Use(new GenericData<Reader>());
+
+                private static string Use(IReader reader) => reader.Get(1) + reader.Log("a") + reader.Add(1) + reader[1];
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("getlogadditem getlogadditem getlogadditem", result);
+    }
+
+    [Fact]
+    public void DelegateToCallsMemberDirectlyWhenOtherOverloadCannotBeUsed()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                string Get(int id);
+            }
+
+            public class Reader : IReader
+            {
+                public virtual string Get(int id) => "get";
+
+                public string Get(string name) => "name";
+
+                public string Get(int id, int count) => "count";
+            }
+
+            public class DerivedReader : Reader
+            {
+                public string Get(string name, int count) => "derived";
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data : IReader
+            {
+                [DelegateTo]
+                private readonly DerivedReader inner = new();
+            }
+
+            [GenerateDelegateTo]
+            public partial class ListData : ICollection<int>
+            {
+                [DelegateTo]
+                private readonly ICollection<int> items = new List<int>();
+            }
+            """;
+
+        // Act
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
+
+        // Assert
+        Assert.Contains("this.inner.Get(id)", generated, StringComparison.Ordinal);
+        Assert.Contains("this.items.Add(item)", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DelegateToForwardsToPropertyWhoseFieldIsMarked()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                string Read();
+            }
+
+            public class Reader(string name) : IReader
+            {
+                public string Read() => name;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data : IReader
+            {
+                [field: DelegateTo]
+                public Reader Inner { get; } = new("property");
+            }
+
+            [GenerateDelegateTo]
+            public partial class StaticData : IReader
+            {
+                [field: DelegateTo]
+                public static Reader @class { get; } = new("static");
+            }
+
+            [GenerateDelegateTo]
+            public partial record RecordData([field: DelegateTo] Reader Inner) : IReader;
+
+            public static class Program
+            {
+                public static string Run() =>
+                    new Data().Read() + " " + new StaticData().Read() + " " + new RecordData(new Reader("record")).Read();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("property static record", result);
+    }
+
+    [Fact]
+    public void DelegateToNullableMemberCompilesWithoutWarning()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                int Count { get; set; }
+
+                int this[int index] { get; }
+
+                event Action Changed;
+
+                void Read();
+            }
+
+            public interface IOther
+            {
+                void Read();
+            }
+
+            public abstract class Reader : IReader
+            {
+                public int Count { get; set; }
+
+                public int this[int index] => index;
+
+                public abstract event Action Changed;
+
+                void IReader.Read()
+                {
+                }
+            }
+
+            [GenerateDelegateTo]
+            public partial class InterfaceData : IReader
+            {
+                [DelegateTo]
+                public IReader? Inner { get; set; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class ClassData : IReader
+            {
+                [DelegateTo]
+                private Reader? inner;
+
+                public void Set(Reader? value) => inner = value;
+            }
+
+            [GenerateDelegateTo]
+            public partial class GenericData<T> : IReader, IOther
+                where T : class, IReader, IOther
+            {
+                [DelegateTo]
+                public T? Inner { get; set; }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void DelegateToOmitsAccessorTheTypeCannotCall()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                int Count { get; internal set; }
+
+                int Length { get; protected set; }
+
+                int Size { get => 1; private set { } }
+
+                int Width { protected get; set; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data
+            {
+                [DelegateTo]
+                private readonly IReader inner = default!;
+            }
+
+            public interface IWriter
+            {
+                int Count { get; internal set; }
+
+                int Size { get => 1; private set { } }
+            }
+
+            public class Writer : IWriter
+            {
+                public int Count { get; set; }
+
+                public int Size => 3;
+            }
+
+            [GenerateDelegateTo]
+            public partial class WriterData : IWriter
+            {
+                [DelegateTo]
+                private readonly Writer inner = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    IWriter writer = new WriterData();
+                    writer.Count = 2;
+                    var type = typeof(Data);
+                    return $"{writer.Count}{writer.Size} {type.GetProperty("Count")!.CanWrite} {type.GetProperty("Length")!.CanWrite} {type.GetProperty("Width")!.CanRead}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("23 True False False", result);
+    }
+
+    [Fact]
+    public void DelegateToLeavesInterfaceMemberTheTypeCannotCallToType()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IReader
+            {
+                int Length { get; protected set; }
+
+                void Read();
+            }
+
+            [GenerateDelegateTo]
+            public partial class Data : IReader
+            {
+                [DelegateTo]
+                private readonly IReader inner = default!;
+            }
+
+            public interface IWriter
+            {
+                string Length { get; }
+            }
+
+            [GenerateDelegateTo]
+            public partial class OtherData : IWriter, IReader
+            {
+                [DelegateTo]
+                private readonly IWriter writer = default!;
+
+                [DelegateTo]
+                private readonly IReader reader = default!;
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblems(source);
+
+        // Assert
+        Assert.Equal(["CS0535 13", "CS0738 25"], problems.Select(static x => $"{x.Id} {x.Location.GetLineSpan().StartLinePosition.Line + 1}").Order(StringComparer.Ordinal));
     }
 
     // ------------------------------------------------------------
@@ -7325,6 +11821,252 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("True False True False True", result);
+    }
+
+    [Fact]
+    public void DeepCollectionEqualityComparesMultiDimensionalArrays()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class Data<T>
+            {
+                public int[,]? Numbers { get; set; }
+
+                public string?[,,]? Names { get; set; }
+
+                public T[,]? Items { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new Data<object> { Numbers = new[,] { { 1, 2 }, { 3, 4 } }, Names = new string?[,,] { { { "a", null } } }, Items = new[,] { { "x" } } };
+                    var same = new Data<object> { Numbers = new[,] { { 1, 2 }, { 3, 4 } }, Names = new string?[,,] { { { "a", null } } }, Items = new object[,] { { "x" } } };
+                    return $"{data.Equals(same)} {data.GetHashCode() == same.GetHashCode()} {Compare(new[,] { { 1, 2 } }, new[,] { { 1, 3 } })} {Compare(new[,] { { 1, 2 } }, new[,] { { 1 }, { 2 } })} " +
+                           $"{Compare(new int[0, 2], new int[0, 2])} {Compare(new int[0, 2], new int[2, 0])} {Compare(null, new int[0, 0])} {Compare(new int[0, 0], null)} {Compare(null, null)}";
+                }
+
+                private static bool Compare(int[,]? x, int[,]? y) =>
+                    new Data<int> { Numbers = x }.Equals(new Data<int> { Numbers = y });
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True True False False True False False False True", result);
+    }
+
+    [Fact]
+    public void CollectionOfTypeParameterIsComparedAndWrittenByElements()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class Sequence<T>
+                where T : class, IEnumerable<int>
+            {
+                public T? Value { get; set; }
+            }
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class DerivedList<T>
+                where T : List<int>
+            {
+                public T? Value { get; set; }
+            }
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class Map<T>
+                where T : IDictionary<string, int>
+            {
+                public T? Value { get; set; }
+            }
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class Set<TBase, T>
+                where TBase : ISet<int>
+                where T : TBase
+            {
+                public T? Value { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    Compare(new Sequence<int[]> { Value = [1, 2] }, new Sequence<int[]> { Value = [1, 2] }, new Sequence<int[]> { Value = [2, 1] }) +
+                    Compare(new DerivedList<List<int>> { Value = [1, 2] }, new DerivedList<List<int>> { Value = [1, 2] }, new DerivedList<List<int>> { Value = [2, 1] }) +
+                    Compare(new Map<Dictionary<string, int>> { Value = new() { ["a"] = 1, ["b"] = 2 } }, new Map<Dictionary<string, int>> { Value = new() { ["b"] = 2, ["a"] = 1 } }, new Map<Dictionary<string, int>> { Value = new() { ["a"] = 2 } }) +
+                    Compare(new Set<ISet<int>, HashSet<int>> { Value = [1, 2] }, new Set<ISet<int>, HashSet<int>> { Value = [2, 1] }, new Set<ISet<int>, HashSet<int>> { Value = [3] });
+
+                private static string Compare(object value, object same, object other) =>
+                    $"{value.Equals(same)} {value.GetHashCode() == same.GetHashCode()} {value.Equals(other)} {value}\n";
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True True False Sequence<int[]> { Value = [1, 2] }\n" +
+            "True True False DerivedList<List<int>> { Value = [1, 2] }\n" +
+            "True True False Map<Dictionary<string, int>> { Value = [[a, 1], [b, 2]] }\n" +
+            "True True False Set<ISet<int>, HashSet<int>> { Value = [1, 2] }\n", result);
+    }
+
+    [Fact]
+    public void TypeImplementingSeveralEnumerablesIsComparedByElements()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Token : IEnumerable<Token>
+            {
+                IEnumerator<Token> IEnumerable<Token>.GetEnumerator() => Enumerable.Empty<Token>().GetEnumerator();
+
+                IEnumerator IEnumerable.GetEnumerator() => Enumerable.Empty<Token>().GetEnumerator();
+            }
+
+            public class TokenMap : Token, IReadOnlyDictionary<string, int>
+            {
+                private readonly Dictionary<string, int> values = [];
+
+                public int this[string key]
+                {
+                    get => values[key];
+                    set => values[key] = value;
+                }
+
+                public IEnumerable<string> Keys => values.Keys;
+
+                public IEnumerable<int> Values => values.Values;
+
+                public int Count => values.Count;
+
+                public bool ContainsKey(string key) => values.ContainsKey(key);
+
+                public bool TryGetValue(string key, out int value) => values.TryGetValue(key, out value);
+
+                public IEnumerator<KeyValuePair<string, int>> GetEnumerator() => values.GetEnumerator();
+            }
+
+            public class NullableTokenMap<TKey>(TKey key) : Token, IReadOnlyDictionary<TKey, int>
+            {
+                public int this[TKey x] => 0;
+
+                public IEnumerable<TKey> Keys => [key];
+
+                public IEnumerable<int> Values => [1];
+
+                public int Count => 1;
+
+                public bool ContainsKey(TKey x) => false;
+
+                public bool TryGetValue(TKey x, out int value)
+                {
+                    value = 0;
+                    return false;
+                }
+
+                public IEnumerator<KeyValuePair<TKey, int>> GetEnumerator() => Enumerable.Repeat(new KeyValuePair<TKey, int>(key, 1), 1).GetEnumerator();
+            }
+
+            public class TokenSet(string value) : HashSet<string>([value]), IEnumerable<int>
+            {
+                IEnumerator<int> IEnumerable<int>.GetEnumerator() => Enumerable.Empty<int>().GetEnumerator();
+            }
+
+            public class Both(int value) : IEnumerable<int>, IEnumerable<string>
+            {
+                IEnumerator<int> IEnumerable<int>.GetEnumerator() => Enumerable.Repeat(value, 1).GetEnumerator();
+
+                IEnumerator<string> IEnumerable<string>.GetEnumerator() => Enumerable.Empty<string>().GetEnumerator();
+
+                IEnumerator IEnumerable.GetEnumerator() => Enumerable.Repeat(value, 1).GetEnumerator();
+            }
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class Data<TKey, T>
+                where T : IEnumerable<int>, IEnumerable<string>
+            {
+                public TokenMap? Map { get; set; }
+
+                public NullableTokenMap<TKey>? NullableMap { get; set; }
+
+                public TokenSet? Set { get; set; }
+
+                public Both? Both { get; set; }
+
+                public T? Value { get; set; }
+            }
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class SetData<T>
+                where T : IEnumerable<int>, ISet<string>
+            {
+                public T? Value { get; set; }
+            }
+
+            [GenerateToString]
+            [GenerateEquality(DeepCollectionEquality = true)]
+            public partial class RepeatedData<T>
+                where T : IEnumerable<int>, IEnumerable<string>, IReadOnlyCollection<int>
+            {
+                public T? Value { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = Create(1, 1, "a", 1, 1);
+                    return $"{data.Equals(Create(1, 1, "a", 1, 1))} {data.GetHashCode() == Create(1, 1, "a", 1, 1).GetHashCode()} {data.Equals(Create(2, 1, "a", 1, 1))} {data.Equals(Create(1, 2, "a", 1, 1))} " +
+                           $"{data.Equals(Create(1, 1, "b", 1, 1))} {data.Equals(Create(1, 1, "a", 2, 1))} {data.Equals(Create(1, 1, "a", 1, 2))} {data} " +
+                       $"{new SetData<TokenSet> { Value = new("a") }.Equals(new SetData<TokenSet> { Value = new("a") })} {new SetData<TokenSet> { Value = new("a") }.Equals(new SetData<TokenSet> { Value = new("b") })}";
+                }
+
+                private static Data<int, Both> Create(int map, int nullableMap, string set, int both, int value) =>
+                    new() { Map = new() { ["k"] = map }, NullableMap = new(nullableMap), Set = new(set), Both = new(both), Value = new(value) };
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True True False False False False False Data<int, Both> { Map = [[k, 1]], NullableMap = [[1, 1]], Set = [a], Both = Test.Both, Value = Test.Both } True False", result);
     }
 
     [Fact]
@@ -7483,6 +12225,163 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("True False, True False, True False", result);
+    }
+
+    [Fact]
+    public void EqualityOverridesEqualsOfBaseTypeTakingTypeItself()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public abstract class Entity<TSelf>
+                where TSelf : Entity<TSelf>
+            {
+                public int Id { get; set; }
+
+                public abstract bool Equals(TSelf? other);
+            }
+
+            [GenerateEquality]
+            public partial class User : Entity<User>
+            {
+                public string? Name { get; set; }
+            }
+
+            [GenerateEquality]
+            public sealed partial class Admin : User
+            {
+                public int Level { get; set; }
+            }
+
+            [GenerateEquality]
+            public sealed partial class Box<T> : Entity<Box<T>>
+            {
+                public T? Value { get; set; }
+            }
+
+            public class Item<TSelf>
+            {
+                public int Id { get; set; }
+
+                public virtual bool Equals(TSelf? other) => false;
+            }
+
+            [GenerateEquality]
+            public abstract partial class Part<TSelf> : Item<TSelf>
+            {
+                public int Size { get; set; }
+            }
+
+            [GenerateEquality]
+            public partial class Bolt : Part<Bolt>
+            {
+                public int Length { get; set; }
+            }
+
+            public abstract record Row<TSelf>
+                where TSelf : Row<TSelf>
+            {
+                public abstract bool Equals(TSelf? other);
+            }
+
+            [GenerateEquality]
+            public partial record Line : Row<Line>
+            {
+                public int Number { get; set; }
+            }
+
+            public static class Program
+            {
+                private static string Compare(Entity<User> value) =>
+                    $"{value.Equals(new User { Id = 1 })} {value.Equals(new User { Id = 2 })} {value.Equals(new Admin { Id = 1 })} {value.Equals(new Admin { Id = 1, Level = 1 })} {value.Equals(null)}";
+
+                public static string Run()
+                {
+                    Entity<Box<string>> box = new Box<string> { Value = "a" };
+                    Item<Bolt> bolt = new Bolt { Length = 1 };
+                    Row<Line> line = new Line { Number = 1 };
+                    return $"{Compare(new User { Id = 1 })}, {Compare(new Admin { Id = 1, Level = 1 })}, " +
+                           $"{EqualityComparer<User>.Default.Equals(new Admin { Level = 1 }, new Admin { Level = 2 })}, " +
+                           $"{box.Equals(new Box<string> { Value = "a" })} {box.Equals(new Box<string> { Value = "b" })}, " +
+                           $"{bolt.Equals(new Bolt { Length = 1 })} {bolt.Equals(new Bolt { Length = 2 })}, " +
+                           $"{line.Equals(new Line { Number = 1 })} {line.Equals(new Line { Number = 2 })}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True False False False False, False False False True False, False, True False, True False, True False", result);
+    }
+
+    [Fact]
+    public void EqualityHidesEqualsOfBaseTypeThatCannotBeOverridden()
+    {
+        // Arrange
+        const string source =
+            """
+            #pragma warning disable BTCC0204
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Entity<TSelf>
+            {
+                public bool Equals(TSelf? other) => false;
+            }
+
+            [GenerateEquality]
+            public partial class User : Entity<User>
+            {
+                public int Id { get; set; }
+            }
+
+            [GenerateEquality]
+            public sealed partial class Admin : User
+            {
+                public int Level { get; set; }
+            }
+
+            public class Item<TSelf>
+            {
+                public virtual bool Equals(TSelf? other) => false;
+            }
+
+            public class ClosedItem<TSelf> : Item<TSelf>
+            {
+                public sealed override bool Equals(TSelf? other) => false;
+            }
+
+            [GenerateEquality]
+            public sealed partial class Bolt : ClosedItem<Bolt>
+            {
+                public int Length { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    User admin = new Admin { Level = 1 };
+                    return $"{new User { Id = 1 }.Equals(new User { Id = 1 })} {((Entity<User>)new User { Id = 1 }).Equals(new User { Id = 1 })} " +
+                           $"{admin.Equals(new Admin { Level = 1 })} {admin.Equals(new Admin { Level = 2 })} {new Bolt { Length = 1 }.Equals(new Bolt { Length = 1 })}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True False True False True", result);
     }
 
     [Fact]
@@ -8196,6 +13095,788 @@ public class GeneratedCodeTests
         Assert.Equal("1 1 1 2 3 4 5 6 7 True 0 10 11 12 13", result);
     }
 
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void DeepCloneClonesClassImplementingIDeepCloneableExplicitly(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            namespace Library;
+
+            public class Part : IDeepCloneable<Part>
+            {
+                public int Count { get; set; }
+
+                Part IDeepCloneable<Part>.DeepClone() => new() { Count = Count + 1 };
+            }
+            """;
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            using Library;
+
+            namespace Test;
+
+            public class Bag : IDeepCloneable<Bag>
+            {
+                public int Count { get; set; }
+
+                Bag IDeepCloneable<Bag>.DeepClone() => new() { Count = Count + 1 };
+            }
+
+            public class SmallBag : Bag, IDeepCloneable<SmallBag>
+            {
+                SmallBag IDeepCloneable<SmallBag>.DeepClone() => new() { Count = Count + 2 };
+            }
+
+            public class OpenBag : IDeepCloneable<OpenBag>
+            {
+                public int Count { get; set; }
+
+                public OpenBag DeepClone() => new() { Count = Count + 1 };
+
+                OpenBag IDeepCloneable<OpenBag>.DeepClone() => new() { Count = Count + 2 };
+            }
+
+            [GenerateDeepClone]
+            public partial class NewData<T> : IDeepCloneable<NewData<T>>
+                where T : Bag, IDeepCloneable<T>
+            {
+                private Bag? stored;
+
+                public Bag? Stored => stored;
+
+                public required Bag Required { get; init; }
+
+                public Bag Fixed { get; } = new();
+
+                public Bag? Missing { get; set; }
+
+                public SmallBag? Small { get; set; }
+
+                public OpenBag? Open { get; set; }
+
+                public Part? Part { get; set; }
+
+                public T? Value { get; set; }
+
+                [ShallowClone]
+                public Bag? Shared { get; set; }
+
+                public void Store(Bag value) => stored = value;
+            }
+
+            [GenerateDeepClone]
+            public partial class CopiedData(Bag value) : IDeepCloneable<CopiedData>
+            {
+                public Bag Value => value;
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData(Bag Value) : IDeepCloneable<RecordData>;
+
+            [GenerateDeepClone]
+            public partial struct StructData : IDeepCloneable<StructData>
+            {
+                public Bag? Value { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new NewData<SmallBag> { Required = new Bag(), Small = new SmallBag(), Open = new OpenBag(), Part = new Part(), Value = new SmallBag(), Shared = new Bag() };
+                    data.Store(new Bag());
+                    var x = data.DeepClone();
+                    return $"{x.Stored!.Count} {x.Required.Count} {x.Fixed.Count} {x.Missing is null} {x.Small!.Count} {x.Open!.Count} {x.Part!.Count} {x.Value!.Count} {x.Shared!.Count} " +
+                           $"{new CopiedData(new Bag()).DeepClone().Value.Count} {new RecordData(new Bag()).DeepClone().Value.Count} {new StructData { Value = new Bag() }.DeepClone().Value!.Count}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
+
+        // Assert
+        Assert.Equal("1 1 1 True 2 2 1 2 0 1 1 1", result);
+    }
+
+    [Fact]
+    public void DeepCloneClonesStructImplementingIDeepCloneable()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial struct Bag : IDeepCloneable<Bag>
+            {
+                public List<int>? Items { get; set; }
+            }
+
+            public struct ExplicitBag : IDeepCloneable<ExplicitBag>
+            {
+                public List<int>? Items;
+
+                ExplicitBag IDeepCloneable<ExplicitBag>.DeepClone() => new() { Items = Items is null ? null : [.. Items] };
+            }
+
+            [GenerateDeepClone]
+            public partial class NewData<T> : IDeepCloneable<NewData<T>>
+                where T : struct, IDeepCloneable<T>
+            {
+                public required T Required { get; init; }
+
+                public T Initial { get; init; }
+
+                public T Value { get; set; }
+
+                public T? Optional { get; set; }
+
+                public T? Missing { get; set; }
+
+                [ShallowClone]
+                public T Shared { get; set; }
+
+                [IgnoreClone]
+                public T Ignored { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial class CopiedData(Bag captured, ExplicitBag? explicitValue) : IDeepCloneable<CopiedData>
+            {
+                private readonly Bag value = captured;
+
+                public Bag Captured => captured;
+
+                public Bag Value => value;
+
+                public ExplicitBag Explicit { get; set; } = explicitValue!.Value;
+
+                public ExplicitBag? Optional => explicitValue;
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData(Bag Value, Bag? Optional) : IDeepCloneable<RecordData>;
+
+            [GenerateDeepClone]
+            public readonly partial struct StructData(Bag value) : IDeepCloneable<StructData>
+            {
+                private readonly Bag stored = value;
+
+                public Bag Initial { get; init; }
+
+                public Bag Value => stored;
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    List<int> items = [1];
+                    var bag = new Bag { Items = items };
+                    var explicitBag = new ExplicitBag { Items = items };
+                    string Format(params List<int>?[] values) =>
+                        String.Join(",", Array.ConvertAll(values, x => x is null ? "null" : ReferenceEquals(x, items) ? "shared" : x.Count.ToString()));
+
+                    var x = new NewData<Bag> { Required = bag, Initial = bag, Value = bag, Optional = bag, Shared = bag, Ignored = bag }.DeepClone();
+                    var y = new CopiedData(bag, explicitBag).DeepClone();
+                    var z = new RecordData(bag, bag).DeepClone();
+                    var w = new StructData(bag) { Initial = bag }.DeepClone();
+                    return Format(x.Required.Items, x.Initial.Items, x.Value.Items, x.Optional!.Value.Items, x.Missing?.Items, x.Shared.Items, x.Ignored.Items) + " " +
+                           Format(y.Captured.Items, y.Value.Items, y.Explicit.Items, y.Optional!.Value.Items) + " " +
+                           Format(z.Value.Items, z.Optional!.Value.Items) + " " +
+                           Format(w.Value.Items, w.Initial.Items);
+                }
+            }
+            """;
+
+        // Act & Assert
+        Assert.Equal("1,1,1,1,null,shared,null 1,1,1,1 1,1 1,1", GeneratorTestHelper.Execute(source));
+    }
+
+    [Fact]
+    public void DeepCloneClonesStructWithoutRunningSetters()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial struct Bag : IDeepCloneable<Bag>
+            {
+                public List<int>? Items { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial struct Money : IDeepCloneable<Money>
+            {
+                public int Amount { get; set; }
+
+                [IgnoreClone]
+                public int Cache { get; set; }
+
+                public static explicit operator Money(int value) => new() { Amount = value };
+
+                public static explicit operator int(Money value) => value.Amount;
+            }
+
+            [GenerateDeepClone]
+            public partial struct Link : IDeepCloneable<Link>
+            {
+                public NewData? Target { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial class NewData : IDeepCloneable<NewData>
+            {
+                private Bag bag;
+
+                private Bag? optional;
+
+                private Money price;
+
+                private int fee;
+
+                private Money discount;
+
+                private List<int>? items;
+
+                public static int Hits { get; set; }
+
+                public required Money Fee
+                {
+                    get => (Money)fee;
+                    set
+                    {
+                        fee = value.Amount;
+                        Hits++;
+                    }
+                }
+
+                public Money Charge
+                {
+                    get => (Money)fee;
+                    set
+                    {
+                        fee = value.Amount;
+                        Hits++;
+                    }
+                }
+
+                public int Discount
+                {
+                    get => (int)discount;
+                    set
+                    {
+                        discount = new Money { Amount = value, Cache = 1 };
+                        Hits++;
+                    }
+                }
+
+                public int DiscountCache => discount.Cache;
+
+                #pragma warning disable BTCC0304
+                internal Link Link
+                {
+                    get;
+                    set
+                    {
+                        field = value;
+                        Hits++;
+                    }
+                }
+                #pragma warning restore BTCC0304
+
+                public Bag Bag
+                {
+                    get => bag;
+                    set
+                    {
+                        bag = value;
+                        Hits++;
+                    }
+                }
+
+                public Bag Optional
+                {
+                    get => optional ?? default;
+                    set
+                    {
+                        optional = value;
+                        Hits++;
+                    }
+                }
+
+                public Money Price => price;
+
+                public Money Tax { get; set; }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        price = new Money { Amount = 1 };
+                        Tax = default;
+                    }
+                }
+
+                public void SetPrice(int value) => price = new Money { Amount = value };
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData : IDeepCloneable<RecordData>
+            {
+                private Bag bag;
+
+                private Money price;
+
+                private List<int>? items;
+
+                public static int Hits { get; set; }
+
+                public Money Price
+                {
+                    get => price;
+                    set
+                    {
+                        price = value;
+                        Hits++;
+                    }
+                }
+
+                public Bag Bag
+                {
+                    get => bag;
+                    set
+                    {
+                        bag = value;
+                        Hits++;
+                    }
+                }
+
+                public Money Tax { get; set; }
+
+                public List<int>? Items
+                {
+                    get => items;
+                    set
+                    {
+                        items = value;
+                        price = default;
+                        Tax = default;
+                    }
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var bag = new Bag { Items = [1] };
+                    var x = new NewData { Bag = bag, Optional = bag, Items = [1], Fee = default, Charge = (Money)4, Discount = 3, Tax = new Money { Amount = 6 } };
+                    x.SetPrice(5);
+                    x.Link = new Link { Target = x };
+                    var y = new RecordData { Bag = bag, Items = [1], Price = new Money { Amount = 8, Cache = 1 }, Tax = new Money { Amount = 7 } };
+                    NewData.Hits = 0;
+                    RecordData.Hits = 0;
+                    var a = x.DeepClone();
+                    var b = y.DeepClone();
+                    bag.Items!.Add(2);
+                    return $"{NewData.Hits} {a.Bag.Items!.Count} {a.Optional.Items!.Count} {a.Price.Amount} {a.Tax.Amount} {a.Charge.Amount} {a.Discount} {a.DiscountCache} {ReferenceEquals(a.Link.Target, x)} " +
+                           $"{RecordData.Hits} {b.Bag.Items!.Count} {b.Price.Amount} {b.Price.Cache} {b.Tax.Amount}";
+                }
+            }
+            """;
+
+        // Act & Assert
+        Assert.Equal("1 1 1 5 6 4 3 0 True 0 1 8 0 7", GeneratorTestHelper.Execute(source));
+    }
+
+    [Fact]
+    public void DeepCloneCopiesElementsOfBaseType()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.Collections.ObjectModel;
+            using System.ComponentModel;
+            using System.Linq;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public abstract class NamedList<T> : List<T>
+            {
+                public string? Name { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial class ListData : NamedList<string?>, IDeepCloneable<ListData>
+            {
+                public ListData()
+                {
+                    AddRange(new string?[9]);
+                }
+
+                public new void Clear() => throw new InvalidOperationException();
+            }
+
+            [GenerateDeepClone]
+            public partial class DerivedData : ListData, IDeepCloneable<DerivedData>
+            {
+                public int Id { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial class SetterData : List<int>, IDeepCloneable<SetterData>
+            {
+                private List<int>? source;
+
+                public List<int>? Source
+                {
+                    get => source;
+                    set
+                    {
+                        source = value;
+                        AddRange(value!);
+                    }
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class DictionaryData<TValue> : Dictionary<string, TValue?>, IDeepCloneable<DictionaryData<TValue>>
+                where TValue : class;
+
+            [GenerateDeepClone]
+            public partial class SetData : HashSet<string>, IDeepCloneable<SetData>
+            {
+                public SetData()
+                    : base(StringComparer.OrdinalIgnoreCase)
+                {
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class LinkedData : LinkedList<int>, IDeepCloneable<LinkedData>;
+
+            [GenerateDeepClone]
+            public partial class KeyedData : KeyedCollection<string, string>, IDeepCloneable<KeyedData>
+            {
+                protected override string GetKeyForItem(string item) => item[..1];
+            }
+
+            [GenerateDeepClone]
+            public partial class BindingData : BindingList<int>, IDeepCloneable<BindingData>
+            {
+                public int Total { get; set; }
+
+                protected override void InsertItem(int index, int item)
+                {
+                    base.InsertItem(index, item);
+                    Total += item;
+                }
+            }
+
+            public static class Program
+            {
+                private static string Format(IEnumerable values) =>
+                    "[" + String.Join(",", values.Cast<object?>().Select(static x => x ?? "null")) + "]";
+
+                public static string Run()
+                {
+                    var list = new ListData { Name = "a" };
+                    list.RemoveRange(0, list.Count);
+                    list.AddRange(["x", null]);
+                    list.TrimExcess();
+                    var listClone = list.DeepClone();
+                    listClone[0] = "y";
+                    ListData derived = new DerivedData { Id = 1 };
+                    var binding = new BindingData { 1, 2 };
+                    binding.Total = 5;
+                    return $"{listClone.Name} {Format(list)} {Format(listClone)} {derived.DeepClone().Count} {((DerivedData)derived.DeepClone()).Id} {Format(new SetterData { Source = [1] }.DeepClone())} " +
+                           $"{Format(new DictionaryData<string> { ["a"] = null, ["b"] = "c" }.DeepClone())} {new SetData { "a" }.DeepClone().Contains("A")} {Format(new LinkedData().DeepClone())} " +
+                           $"{new KeyedData { "abc" }.DeepClone()["a"]} {Format(binding.DeepClone())} {binding.DeepClone().Total}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("a [x,null] [y,null] 9 1 [1] [[a, ],[b, c]] True [] abc [1,2] 5", result);
+    }
+
+    [Fact]
+    public void DeepCloneCopiesElementsOfCollectionWithoutRunningOverrides()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+            using System.Collections.ObjectModel;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Item
+            {
+                public object? Owner { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial class OwnerData : Collection<Item>, IDeepCloneable<OwnerData>
+            {
+                protected override void InsertItem(int index, Item item)
+                {
+                    item.Owner = this;
+                    base.InsertItem(index, item);
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class ObservableData : ObservableCollection<int>, IDeepCloneable<ObservableData>
+            {
+                public static int Changes { get; set; }
+
+                public ObservableData()
+                {
+                    Add(0);
+                    CollectionChanged += static (_, _) => Changes++;
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class HidingData : Collection<int>, IDeepCloneable<HidingData>
+            {
+                public new List<string> Items { get; set; } = [];
+            }
+
+            [GenerateDeepClone]
+            public partial class SharingData : Collection<int>, IDeepCloneable<SharingData>
+            {
+                private static readonly List<int> Shared = [7];
+
+                public SharingData()
+                    : base(Shared)
+                {
+                }
+            }
+
+            [GenerateDeepClone]
+            public partial class FixedData : Collection<int>, IDeepCloneable<FixedData>
+            {
+                public FixedData()
+                    : base(new int[2])
+                {
+                }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var owner = new OwnerData { new Item() };
+                    var ownerClone = owner.DeepClone();
+                    var observable = new ObservableData { 1 };
+                    ObservableData.Changes = 0;
+                    var observableClone = observable.DeepClone();
+                    var hiding = new HidingData { 1, 2 };
+                    hiding.Items.Add("a");
+                    var hidingClone = hiding.DeepClone();
+                    var sharing = new SharingData();
+                    var sharingClone = sharing.DeepClone();
+                    return $"{ReferenceEquals(owner[0], ownerClone[0])} {ReferenceEquals(owner[0].Owner, owner)} {String.Join(",", observableClone)} {ObservableData.Changes} " +
+                           $"{String.Join(",", hidingClone)} {hidingClone.Items.Count} {String.Join(",", sharing)} {String.Join(",", sharingClone)} {new FixedData().DeepClone().Count}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal("True True 0,1 0 1,2 1 7 7 2", result);
+    }
+
+    [Fact]
+    public void DeepCloneCopiesElementsOfBaseTypeWithTypeOfOtherGenerator()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Bases
+            {
+                using Other;
+
+                public class HandleSet : HashSet<Handle>;
+            }
+
+            namespace Test
+            {
+                [GenerateDeepClone]
+                public partial class Data : Bases.HandleSet, IDeepCloneable<Data>;
+
+                public static class Program
+                {
+                    public static string Run() => $"{new Data { new Other.Handle() }.DeepClone().Count}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator("namespace Other; public struct Handle;", source);
+
+        // Assert
+        Assert.Equal("1", result);
+    }
+
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.OtherFrameworkProject)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void DeepCloneCopiesElementsOnceWhenBaseTypeOfLibraryDoesNotHoldThem(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            using System.Collections;
+            using System.Collections.Generic;
+
+            namespace Library;
+
+            public abstract class CollectionBase<T> : ICollection<T>
+            {
+                public abstract int Count { get; }
+
+                public bool IsReadOnly => false;
+
+                public abstract void Add(T item);
+
+                public abstract void Clear();
+
+                public bool Contains(T item) => false;
+
+                public void CopyTo(T[] array, int arrayIndex)
+                {
+                }
+
+                public bool Remove(T item) => false;
+
+                public abstract IEnumerator<T> GetEnumerator();
+
+                IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+            """;
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class Data : Library.CollectionBase<int>, IDeepCloneable<Data>
+            {
+                public static int Changes { get; set; }
+
+                public List<int> List { get; } = [];
+
+                public override int Count => List.Count;
+
+                public override void Add(int item)
+                {
+                    List.Add(item);
+                    Changes++;
+                }
+
+                public override void Clear() => List.Clear();
+
+                public override IEnumerator<int> GetEnumerator() => List.GetEnumerator();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var clone = new Data { 1, 2 }.DeepClone();
+                    return $"{clone.Count} {Data.Changes}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form);
+
+        // Assert
+        Assert.Equal("2 2", result);
+    }
+
+    [Fact]
+    public void DeepCloneCopiesPointersOfBaseType()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public unsafe partial class Data : List<int*[]>, IDeepCloneable<Data>;
+
+            public static class Program
+            {
+                public static unsafe string Run() => $"{new Data { new int*[1] }.DeepClone().Count}";
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithUnsafe(source);
+
+        // Assert
+        Assert.Equal("1", result);
+    }
+
     [Fact]
     public void DeepCloneCopiesNonPublicPointersOfGenericBase()
     {
@@ -8426,6 +14107,140 @@ public class GeneratedCodeTests
 
         // Assert
         Assert.Equal("Data { Array = System.Int32*[], List = [System.Int32*[]], Arrays = [System.Int32*[]], Empty = null }", result);
+    }
+
+    [Theory]
+    [InlineData("Expand", "List = [1, null, a], Array = [b, 2], Immutable = [3], Short = [4]")]
+    [InlineData("Raw", "List = System.Collections.Generic.List`1[System.Object], Array = System.Object[], Immutable = System.Collections.Immutable.ImmutableArray`1[System.Object], Short = System")]
+    public void ToStringWritesDynamicValue(string collection, string expected)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public partial class Data
+            {
+                public dynamic? Value { get; set; }
+
+                public dynamic Required { get; set; } = 1;
+
+                [ToStringFormat("N2")]
+                public dynamic? Formatted { get; set; }
+
+                [ToStringFormat(MaxLength = 3)]
+                public dynamic? Short { get; set; }
+
+                [ToStringFormat("N1", MaxLength = 5)]
+                public dynamic? FormattedShort { get; set; }
+
+                [ToStringFormat(MaskChar = '*')]
+                public dynamic? Masked { get; set; }
+
+                [ToStringFormat(MaskPattern = "#**")]
+                public dynamic? PatternMasked { get; set; }
+            }
+
+            [GenerateToString]
+            public partial class Elements
+            {
+                public List<dynamic?>? List { get; set; }
+
+                public dynamic[]? Array { get; set; }
+
+                public ImmutableArray<dynamic> Immutable { get; set; }
+
+                [ToStringFormat(MaxLength = 6)]
+                public ImmutableArray<dynamic> Short { get; set; }
+            }
+
+            [GenerateToString]
+            public partial record struct RecordData(dynamic Value);
+
+            public static class Program
+            {
+                public static string Run() =>
+                    $"{new Data { Value = 1.5, Formatted = 1.5, Short = "abcd", FormattedShort = 1234.5, Masked = 123, PatternMasked = "xyz" }}\n" +
+                    $"{new Data { Formatted = "text", Short = 12 }}\n" +
+                    $"{new RecordData("a")} {default(RecordData)}\n" +
+                    $"{new Elements { List = [1, null, "a"], Array = ["b", 2], Immutable = [3], Short = [4] }}";
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOption("CommonCodeGeneratorToStringCollection", collection, source);
+
+        // Assert
+        Assert.Equal(
+            "Data { Value = 1.5, Required = 1, Formatted = 1.50, Short = abc, FormattedShort = 1,234, Masked = ***, PatternMasked = x** }\n" +
+            "Data { Value = null, Required = 1, Formatted = text, Short = 12, FormattedShort = null, Masked = null, PatternMasked = null }\n" +
+            "RecordData { Value = a } RecordData { Value = null }\n" +
+            $"Elements {{ {expected} }}",
+            result);
+    }
+
+    [Fact]
+    public void MembersUsingTypeParameterAllowingRefStructAreWritten()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+            using System.Collections;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public class Sequence<T> : IEnumerable<T>
+                where T : allows ref struct
+            {
+                public IEnumerator<T> GetEnumerator() => throw new NotSupportedException();
+
+                IEnumerator IEnumerable.GetEnumerator() => throw new NotSupportedException();
+            }
+
+            [GenerateToString]
+            public ref partial struct Data<T>
+                where T : allows ref struct
+            {
+                [ToStringFormat(MaskPattern = "**")]
+                public T Masked { get; set; }
+
+                [IgnoreToString]
+                public T Ignored { get; set; }
+
+                public IEnumerable<T>? Items { get; set; }
+
+                public Sequence<T>? Sequence { get; set; }
+
+                public int Count { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run() =>
+                    new Data<Span<int>> { Items = new Sequence<Span<int>>(), Sequence = new Sequence<Span<int>>(), Count = 1 }.ToString() + " " + new Data<int>().ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Execute(source);
+
+        // Assert
+        Assert.Equal(
+            "Data<Span<int>> { Masked = **, Items = Test.Sequence`1[System.Span`1[System.Int32]], Sequence = Test.Sequence`1[System.Span`1[System.Int32]], Count = 1 } " +
+            "Data<int> { Masked = **, Items = null, Sequence = null, Count = 0 }",
+            result);
     }
 
     [Fact]
@@ -9398,6 +15213,1019 @@ public class GeneratedCodeTests
         // Assert
         Assert.Empty(result.Problems);
         Assert.DoesNotContain("SkipLocalsInit", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------
+    // Type of other generator
+    // ------------------------------------------------------------
+
+    private static string GetOtherGeneratorSource(string kind) =>
+        $$"""
+        #nullable enable
+        namespace Other
+        {
+            public enum Color
+            {
+                None,
+                Red,
+                Blue
+            }
+
+            public interface IMark
+            {
+            }
+
+            public partial {{kind}} Handle : IMark, System.IEquatable<Handle>, System.IComparable<Handle>
+            {
+                public int Value { get; set; }
+
+                public Handle()
+                {
+                    Value = 0;
+                }
+
+                public Handle(int value)
+                {
+                    Value = value;
+                }
+
+                public bool Equals(Handle{{(kind == "class" ? "?" : string.Empty)}} other) => Value == ((object?)other is null ? -1 : other.Value);
+
+                public override bool Equals(object? obj) => obj is Handle other && Equals(other);
+
+                public override int GetHashCode() => Value;
+
+                public int CompareTo(Handle{{(kind == "class" ? "?" : string.Empty)}} other) => Value.CompareTo((object?)other is null ? -1 : other.Value);
+
+                public override string ToString() => "handle" + Value;
+            }
+
+            public static class Container
+            {
+                public {{kind}} Item
+                {
+                }
+            }
+        }
+        """;
+
+    [Theory]
+    [InlineData("struct")]
+    [InlineData("class")]
+    public void ToStringWritesValueOfTypeOfOtherGenerator(string kind)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            using Other;
+
+            namespace Test;
+
+            [GenerateToString]
+            public partial class Data
+            {
+                public Handle Value { get; set; } = new(1);
+
+                public List<Handle> Items { get; set; } = [new(2)];
+
+                public Handle[] Values { get; set; } = [new(3)];
+
+                [ToStringFormat("D4")]
+                public Handle Format { get; set; } = new(4);
+
+                [ToStringFormat(MaxLength = 3)]
+                public Handle Short { get; set; } = new(5);
+
+                [ToStringFormat("D4", MaxLength = 4)]
+                public Handle ShortFormat { get; set; } = new(6);
+
+                [ToStringFormat(MaskPattern = "**")]
+                public Handle Fixed { get; set; } = new(7);
+
+                [ToStringFormat(MaskPattern = "##**")]
+                public Handle Masked { get; set; } = new(8);
+
+                [ToStringFormat(MaxLength = 3)]
+                public Handle? None { get; set; }
+
+                public List<Handle?> Nones { get; set; } = [null];
+            }
+
+            public static class Program
+            {
+                public static string Run() => new Data().ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource(kind), source);
+
+        // Assert
+        Assert.Equal("Data { Value = handle1, Items = [handle2], Values = [handle3], Format = handle4, Short = han, ShortFormat = hand, Fixed = **, Masked = ha**, None = null, Nones = [null] }", result);
+    }
+
+    [Fact]
+    public void ToStringWritesNullOfTypeOfOtherGenerator()
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            using Other;
+
+            namespace Test;
+
+            [GenerateToString]
+            public partial class Data
+            {
+                public Handle Value { get; set; } = default!;
+
+                public Handle[] Values { get; set; } = [default!];
+
+                [ToStringFormat(MaxLength = 3)]
+                public Handle Short { get; set; } = default!;
+
+                [ToStringFormat(MaskPattern = "**")]
+                public Handle Fixed { get; set; } = default!;
+            }
+
+            public static class Program
+            {
+                public static string Run() => new Data().ToString();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource("class"), source);
+
+        // Assert
+        Assert.Equal("Data { Value = null, Values = [null], Short = null, Fixed = null }", result);
+    }
+
+    [Theory]
+    [InlineData("struct")]
+    [InlineData("class")]
+    public void EqualityUsesTypeOfOtherGenerator(string kind)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            namespace Bases
+            {
+                using Other;
+
+                public class ValueBase
+                {
+                    public Handle Value { get; set; } = new();
+                }
+
+                public class GenericBase<T>
+                    where T : new()
+                {
+                    public T Value { get; set; } = new();
+                }
+
+                public class MiddleBase : GenericBase<Handle>
+                {
+                }
+            }
+
+            namespace Generated
+            {
+                [GenerateEquality]
+                public partial class GeneratedBase<T>
+                {
+                    public int Id { get; set; }
+                }
+            }
+
+            namespace Test
+            {
+                using System.Collections.Generic;
+
+                using Other;
+
+                [GenerateEquality(DeepCollectionEquality = true)]
+                public partial class Data
+                {
+                    public Handle Value { get; set; } = new();
+
+                    public Handle[] Values { get; set; } = [new(1)];
+
+                    public Dictionary<string, Handle> Table { get; set; } = new() { ["a"] = new(2) };
+                }
+
+                [GenerateEquality]
+                public partial class GeneratedData : Generated.GeneratedBase<Handle>
+                {
+                    public int Count { get; set; }
+                }
+            }
+
+            namespace Test.Nested
+            {
+                using static Other.Container;
+
+                [GenerateEquality]
+                public partial class NestedData
+                {
+                    public Item? Value { get; set; }
+                }
+            }
+
+            namespace Test
+            {
+                [GenerateEquality]
+                public partial class ValueData : Bases.ValueBase
+                {
+                }
+
+                [GenerateEquality]
+                public partial class MiddleData : Bases.MiddleBase
+                {
+                }
+
+                public static class Program
+                {
+                    public static string Run() =>
+                        $"{new Data().Equals(new Data())} {new Data().Equals(new Data { Value = new(1) })} {new Data().Equals(new Data { Values = [new(2)] })} " +
+                        $"{new GeneratedData().Equals(new GeneratedData())} {new GeneratedData().Equals(new GeneratedData { Count = 1 })} " +
+                        $"{new Nested.NestedData().Equals(new Nested.NestedData())} " +
+                        $"{new ValueData().Equals(new ValueData())} {new ValueData().Equals(new ValueData { Value = new(1) })} " +
+                        $"{new MiddleData().Equals(new MiddleData())} {new MiddleData().Equals(new MiddleData { Value = new(1) })}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource(kind), source);
+
+        // Assert
+        Assert.Equal("True False False True False True True False True False", result);
+    }
+
+    [Theory]
+    [InlineData("struct")]
+    [InlineData("class")]
+    public void CompareToUsesTypeOfOtherGenerator(string kind)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            using Other;
+
+            namespace Test;
+
+            [GenerateCompareTo]
+            public partial record Data([property: CompareKey] Handle Value);
+
+            public static class Program
+            {
+                public static string Run() => $"{new Data(new(1)).CompareTo(new Data(new(2)))} {new Data(new(2)).CompareTo(new Data(new(2)))}";
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource(kind), source);
+
+        // Assert
+        Assert.Equal("-1 0", result);
+    }
+
+    [Theory]
+    [InlineData("struct")]
+    [InlineData("class")]
+    public void DeepCloneCopiesTypeOfOtherGenerator(string kind)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Bases
+            {
+                using Other;
+
+                public class ValueBase
+                {
+                    public Handle[] Values { get; set; } = [];
+
+                    public Handle[] Codes { get; private set; } = [];
+
+                    public void Fill() => Codes = [new(1), new(2)];
+                }
+
+                public class GenericBase<T>
+                {
+                    public int Id { get; private set; }
+
+                    public void Fill() => Id = 3;
+                }
+
+                public class MarkBase<T>
+                    where T : IMark
+                {
+                    public int Id { get; private set; }
+
+                    public void Fill() => Id = 4;
+                }
+            }
+
+            namespace Test
+            {
+                using Other;
+
+                [GenerateDeepClone]
+                public partial class Data : IDeepCloneable<Data>
+                {
+                    public List<Handle> Items { get; set; } = [];
+
+                    public Handle[] Values { get; } = [];
+
+                    [ShallowClone]
+                    public Handle Value { get; } = new();
+
+                    public Data()
+                    {
+                    }
+
+                    public Data(Handle[] values, Handle value)
+                    {
+                        Values = values;
+                        Value = value;
+                    }
+                }
+
+                [GenerateDeepClone]
+                public partial record RecordData(List<Handle> Items) : IDeepCloneable<RecordData>;
+
+                [GenerateDeepClone]
+                public partial class GenericData : Bases.GenericBase<Handle>, IDeepCloneable<GenericData>;
+            }
+
+            namespace Test
+            {
+                [GenerateDeepClone]
+                public partial class ValueData : Bases.ValueBase, IDeepCloneable<ValueData>;
+
+                [GenerateDeepClone]
+                public partial class MarkData : Bases.MarkBase<Mark>, IDeepCloneable<MarkData>;
+
+                public class Mark : Other.IMark;
+
+                public static class Program
+                {
+                    public static string Run()
+                    {
+                        var data = new Data([new(5)], new(6)) { Items = [new(7)] };
+                        var clone = data.DeepClone();
+                        data.Items.Clear();
+                        var record = new RecordData([new(8)]);
+                        var recordClone = record.DeepClone();
+                        record.Items.Clear();
+                        var generic = new GenericData();
+                        generic.Fill();
+                        var value = new ValueData { Values = [new(9)] };
+                        value.Fill();
+                        var valueClone = value.DeepClone();
+                        var mark = new MarkData();
+                        mark.Fill();
+                        return $"{clone.Items[0]} {clone.Values[0]} {ReferenceEquals(clone.Values, data.Values)} {clone.Value} {recordClone.Items[0]} {generic.DeepClone().Id} {valueClone.Values[0]} {valueClone.Codes.Length} {mark.DeepClone().Id}";
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource(kind), source);
+
+        // Assert
+        Assert.Equal("handle7 handle5 False handle6 handle8 3 handle9 2 4", result);
+    }
+
+    [Fact]
+    public void DeepCloneClonesListOfPartialPropertyOfOtherGenerator()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateDeepClone]
+            public partial class ClassData : IDeepCloneable<ClassData>
+            {
+                public partial List<int> Items { get; set; }
+
+                [ShallowClone]
+                public Uri? Link { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial struct StructData : IDeepCloneable<StructData>
+            {
+                public partial List<int> Items { get; set; }
+
+                [ShallowClone]
+                public Uri? Link { get; set; }
+            }
+
+            [GenerateDeepClone]
+            public partial record RecordData : IDeepCloneable<RecordData>
+            {
+                public partial List<int> Items { get; set; }
+
+                [ShallowClone]
+                public Uri? Link { get; set; }
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new ClassData { Items = [1] };
+                    var value = new StructData { Items = [1] };
+                    var record = new RecordData { Items = [1] };
+                    return $"{ReferenceEquals(data.Items, data.DeepClone().Items)} {ReferenceEquals(value.Items, value.DeepClone().Items)} {ReferenceEquals(record.Items, record.DeepClone().Items)}";
+                }
+            }
+            """;
+        const string otherSource =
+            """
+            using System.Collections.Generic;
+
+            namespace Test;
+
+            partial class ClassData
+            {
+                private List<int> itemValues = [];
+
+                public partial List<int> Items
+                {
+                    get => itemValues;
+                    set => itemValues = value;
+                }
+            }
+
+            partial struct StructData
+            {
+                private List<int> itemValues;
+
+                public partial List<int> Items
+                {
+                    get => itemValues;
+                    set => itemValues = value;
+                }
+            }
+
+            partial record RecordData
+            {
+                private List<int> itemValues = [];
+
+                public partial List<int> Items
+                {
+                    get => itemValues;
+                    set => itemValues = value;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(otherSource, source);
+
+        // Assert
+        Assert.Equal("False False False", result);
+    }
+
+    [Theory]
+    [InlineData("struct")]
+    [InlineData("class")]
+    public void DelegateToUsesTypeOfOtherGenerator(string kind)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Stores
+            {
+                using System.Collections.Generic;
+
+                using Other;
+
+                public interface IMethodStore
+                {
+                    Handle Find();
+
+                    string Describe(Handle value);
+
+                    string Mark<T>(T value)
+                        where T : IMark;
+                }
+
+                public interface IPropertyStore
+                {
+                    Handle Last { get; }
+                }
+
+                public interface IIndexerStore
+                {
+                    string this[Handle value] { get; }
+                }
+
+                public interface IEventStore
+                {
+                    event Action<Handle> Changed;
+                }
+
+                public interface IDefaultStore
+                {
+                    string Paint(Color color = Color.Blue, Color? other = Color.Red | Color.Blue, Handle? handle = null, List<Handle>? items = default);
+                }
+
+                public interface IGenericStore<T>
+                {
+                    T Echo(T value, T other = default(T)!);
+                }
+
+                public interface ICountStore<T>
+                {
+                    int Count { get; }
+                }
+
+                public interface IHandleStore : IGenericStore<Handle>
+                {
+                }
+
+                public class Store : IMethodStore, IPropertyStore, IIndexerStore, IEventStore, IDefaultStore, IHandleStore
+                {
+                    public event Action<Handle>? Changed;
+
+                    public Handle Last => new(2);
+
+                    public string this[Handle value] => "item" + value.Value;
+
+                    public Handle Find() => new(1);
+
+                    public string Describe(Handle value)
+                    {
+                        Changed?.Invoke(value);
+                        return "describe" + value.Value;
+                    }
+
+                    public string Mark<T>(T value)
+                        where T : IMark => "mark";
+
+                    public string Paint(Color color = Color.Blue, Color? other = Color.Red | Color.Blue, Handle? handle = null, List<Handle>? items = default) => $"{color}{(int?)other}";
+
+                    public Handle Echo(Handle value, Handle other = default!) => value;
+                }
+            }
+
+            namespace Test
+            {
+                [GenerateDelegateTo]
+                public partial class MethodFacade : Stores.IMethodStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Stores.IMethodStore))]
+                    private readonly Stores.Store store = new();
+                }
+
+                [GenerateDelegateTo]
+                public partial class PropertyFacade : Stores.IPropertyStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Stores.IPropertyStore))]
+                    private readonly Stores.Store store = new();
+                }
+
+                [GenerateDelegateTo]
+                public partial class IndexerFacade : Stores.IIndexerStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Stores.IIndexerStore))]
+                    private readonly Stores.Store store = new();
+                }
+
+                [GenerateDelegateTo]
+                public partial class EventFacade : Stores.IEventStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Stores.IEventStore))]
+                    private readonly Stores.Store store = new();
+
+                    public void Raise() => store.Describe(new(4));
+                }
+
+                [GenerateDelegateTo]
+                public partial class DefaultFacade : Stores.IDefaultStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Stores.IDefaultStore))]
+                    private readonly Stores.Store store = new();
+                }
+
+                [GenerateDelegateTo]
+                public partial class HandleFacade : Stores.IHandleStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Stores.IHandleStore))]
+                    private readonly Stores.Store store = new();
+                }
+            }
+
+            namespace Test
+            {
+                using Other;
+
+                public class Counter : Stores.ICountStore<Handle>
+                {
+                    int Stores.ICountStore<Handle>.Count => 5;
+                }
+
+                [GenerateDelegateTo]
+                public partial class CountFacade : Stores.ICountStore<Handle>
+                {
+                    [DelegateTo]
+                    private readonly Counter counter = new();
+                }
+
+                public static class Program
+                {
+                    public static string Run()
+                    {
+                        var method = new MethodFacade();
+                        var events = new EventFacade();
+                        var raised = string.Empty;
+                        events.Changed += x => raised += x;
+                        events.Raise();
+                        return $"{method.Find()} {method.Describe(new(3))} {method.Mark(new Handle())} {new PropertyFacade().Last} {new IndexerFacade()[new(6)]} {raised} {new DefaultFacade().Paint()} {new HandleFacade().Echo(new(7))} {new CountFacade().Count}";
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource(kind), source);
+
+        // Assert
+        Assert.Equal("handle1 describe3 mark handle2 item6 handle4 Blue3 handle7 5", result);
+    }
+
+    [Theory]
+    [InlineData(LibraryForm.Project)]
+    [InlineData(LibraryForm.OtherFrameworkProject)]
+    [InlineData(LibraryForm.ReferenceAssembly)]
+    public void TypeOfOtherGeneratorCanBePassedToTypeOfLibrary(LibraryForm form)
+    {
+        // Arrange
+        const string librarySource =
+            """
+            #nullable enable
+            namespace Library;
+
+            public class ValueBase<T>
+                where T : new()
+            {
+                public T Value { get; set; } = new();
+            }
+
+            public interface IStore<T>
+            {
+                T Echo(T value);
+            }
+            """;
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            using Library;
+
+            using Other;
+
+            namespace Test;
+
+            [GenerateEquality]
+            [GenerateToString]
+            public partial class Data : ValueBase<Handle>
+            {
+            }
+
+            [GenerateDeepClone]
+            public partial class ListData : ValueBase<System.Collections.Generic.List<Handle>>, IDeepCloneable<ListData>
+            {
+            }
+
+            public class Store : IStore<Handle>
+            {
+                public Handle Echo(Handle value) => value;
+            }
+
+            [GenerateDelegateTo]
+            public partial class Facade : IStore<Handle>
+            {
+                [DelegateTo]
+                private readonly Store store = new();
+            }
+
+            public static class Program
+            {
+                public static string Run()
+                {
+                    var data = new ListData { Value = [new(3)] };
+                    var clone = data.DeepClone();
+                    data.Value.Clear();
+                    return $"{new Data { Value = new(1) }} {new Data().Equals(new Data())} {clone.Value.Count} {new Facade().Echo(new(2))}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithLibrary(librarySource, source, form, GetOtherGeneratorSource("struct"));
+
+        // Assert
+        Assert.Equal("Data { Value = handle1 } True 1 handle2", result);
+    }
+
+    [Theory]
+    [InlineData("struct")]
+    [InlineData("class")]
+    public void DelegateToFindsUsingOfTypeOfOtherGenerator(string kind)
+    {
+        // Arrange
+        const string source =
+            """
+            #nullable enable
+            using BunnyTail.CommonCode;
+
+            namespace Stores
+            {
+                public interface IStore<T>
+                {
+                    T Echo(T value);
+                }
+            }
+
+            namespace Middle
+            {
+                using Other;
+
+                public interface IMiddleStore : Stores.IStore<Handle>
+                {
+                }
+
+                public abstract class StoreBase : Stores.IStore<Handle>
+                {
+                    public Handle Echo(Handle value) => value;
+                }
+
+                public class MiddleStore : StoreBase, IMiddleStore
+                {
+                }
+
+                public interface IFactory
+                {
+                    Handle Create();
+                }
+
+                public interface IMarker
+                {
+                    string Mark<T>()
+                        where T : System.IComparable<T>, IMark;
+                }
+
+                public class Factory : IFactory, IMarker
+                {
+                    public Handle Create() => new(3);
+
+                    public string Mark<T>()
+                        where T : System.IComparable<T>, IMark => "mark";
+                }
+            }
+
+            namespace Another
+            {
+                public struct Handle
+                {
+                }
+            }
+
+            namespace Unrelated
+            {
+                using Another;
+
+                public interface IUnrelated
+                {
+                }
+            }
+
+            namespace Declared
+            {
+                using Other;
+
+                [GenerateDelegateTo]
+                public partial class Facade : Stores.IStore<Handle>
+                {
+                    [DelegateTo]
+                    private readonly Stores.IStore<Handle> store = new Middle.MiddleStore();
+                }
+            }
+
+            namespace Test
+            {
+                public class Store : Middle.StoreBase
+                {
+                }
+
+                [GenerateDelegateTo]
+                public partial class BaseFacade
+                {
+                    [DelegateTo]
+                    private readonly Store store = new();
+                }
+
+                [GenerateDelegateTo]
+                public partial class MiddleFacade : Middle.IMiddleStore
+                {
+                    [DelegateTo]
+                    private readonly Middle.IMiddleStore store = new Middle.MiddleStore();
+                }
+
+                [GenerateDelegateTo]
+                public partial class FactoryFacade : Middle.IFactory
+                {
+                    [DelegateTo(InterfaceType = typeof(Middle.IFactory))]
+                    private readonly Middle.IFactory factory = new Middle.Factory();
+                }
+
+                [GenerateDelegateTo]
+                public partial class MarkerFacade : Middle.IMarker
+                {
+                    [DelegateTo]
+                    private readonly Middle.IMarker marker = new Middle.Factory();
+                }
+
+                public class FullNameStore : Middle.IMiddleStore, Middle.IFactory, Unrelated.IUnrelated
+                {
+                    public Other.Handle Echo(Other.Handle value) => value;
+
+                    public Other.Handle Create() => new(6);
+                }
+
+                [GenerateDelegateTo]
+                public partial class FullNameMiddleFacade : Middle.IMiddleStore
+                {
+                    [DelegateTo(InterfaceType = typeof(Middle.IMiddleStore))]
+                    private readonly FullNameStore store = new();
+                }
+
+                [GenerateDelegateTo]
+                public partial class FullNameFactoryFacade : Middle.IFactory
+                {
+                    [DelegateTo(InterfaceType = typeof(Middle.IFactory))]
+                    private readonly FullNameStore store = new();
+                }
+
+                public static class Program
+                {
+                    public static string Run() =>
+                        $"{new Declared.Facade().Echo(new(1))} {new BaseFacade().Echo(new(2))} {new MiddleFacade().Echo(new(4))} {new FactoryFacade().Create()} {new MarkerFacade().Mark<Other.Handle>()} {new FullNameMiddleFacade().Echo(new(5))} {new FullNameFactoryFacade().Create()}";
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.ExecuteWithOtherGenerator(GetOtherGeneratorSource(kind), source);
+
+        // Assert
+        Assert.Equal("handle1 handle2 handle4 handle3 mark handle5 handle6", result);
+    }
+
+    [Theory]
+    [InlineData("using Other;", "")]
+    [InlineData("", "using Other;")]
+    public void UsingOfTypeOfOtherGeneratorIsCopiedOnce(string fileUsing, string namespaceUsing)
+    {
+        // Arrange
+        var source =
+            $$"""
+            #nullable enable
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            {{fileUsing}}
+
+            namespace Test
+            {
+                {{namespaceUsing}}
+
+                public interface IStore
+                {
+                    Handle First();
+
+                    Handle Second();
+                }
+
+                [GenerateCompareTo]
+                [GenerateDeepClone]
+                [GenerateDelegateTo]
+                [GenerateEquality]
+                [GenerateToString]
+                public partial class Data : IStore, IDeepCloneable<Data>
+                {
+                    [DelegateTo]
+                    [ShallowClone]
+                    private readonly IStore store = default!;
+
+                    [CompareKey]
+                    [ShallowClone]
+                    public Handle FirstKey { get; set; } = default!;
+
+                    [CompareKey]
+                    [ShallowClone]
+                    public Handle SecondKey { get; set; } = default!;
+
+                    public List<Handle> Items { get; set; } = [];
+
+                    public List<Handle> Others { get; set; } = [];
+                }
+
+                [GenerateDeepClone]
+                public partial class DirectData : IDeepCloneable<DirectData>
+                {
+                    [ShallowClone]
+                    public Handle Value { get; set; } = default!;
+                }
+            }
+            """;
+
+        // Act
+        var generated = GeneratorTestHelper.GetAllGeneratedSourceWithOtherGenerator(GetOtherGeneratorSource("class"), source);
+
+        // Assert
+        Assert.Equal(4, generated.Split("using Other;").Length - 1);
+    }
+
+    [Fact]
+    public void UsingsAreCopiedOnlyForTypeOfOtherGenerator()
+    {
+        // Arrange
+        const string source =
+            """
+            using System.Collections.Generic;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            public interface IStore
+            {
+                List<int> Values { get; }
+            }
+
+            [GenerateCompareTo]
+            [GenerateDeepClone]
+            [GenerateDelegateTo]
+            [GenerateEquality]
+            [GenerateToString]
+            public partial class Data : IStore, IDeepCloneable<Data>
+            {
+                [DelegateTo]
+                private readonly IStore store;
+
+                [CompareKey]
+                public int Id { get; set; }
+
+                public List<string> Items { get; set; }
+            }
+            """;
+
+        // Act
+        var generated = GeneratorTestHelper.GetAllGeneratedSource(source);
+
+        // Assert
+        Assert.DoesNotContain("using ", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("(object?)", generated, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------

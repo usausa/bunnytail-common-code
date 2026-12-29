@@ -77,6 +77,9 @@ internal static class GeneratorTestHelper
         new GeneratorTestRunner(AllGenerators)
             .WithReference(typeof(GenerateEqualityAttribute).Assembly);
 
+    public static IReadOnlyList<Diagnostic> GetProblems(string source) =>
+        AllRunner().GetProblems(source);
+
     public static IReadOnlyList<string> GetProblemIds(string source) =>
         [.. AllRunner().GetProblems(source).Select(static x => x.Id)];
 
@@ -98,6 +101,9 @@ internal static class GeneratorTestHelper
     public static string GetAllGeneratedSourceWithUnsafe(string source) =>
         AllRunner().WithAllowUnsafe().VerifyCompiles().Run(source).AllGeneratedText;
 
+    public static string GetAllGeneratedSourceWithOtherGenerator(string otherSource, string source) =>
+        AllRunner().WithGeneratedSource(otherSource).VerifyCompiles().Run(source).AllGeneratedText;
+
     // Compiles the source with all generators and returns the result of Test.Program.Run()
     public static string Execute(string source) =>
         Invoke(AllRunner().Run(source).LoadAssembly());
@@ -114,7 +120,7 @@ internal static class GeneratorTestHelper
     public static string ExecuteWithOtherGenerator(string otherSource, string source) =>
         Invoke(AllRunner().WithGeneratedSource(otherSource).Run(source).LoadAssembly());
 
-    public static string ExecuteWithLibrary(string librarySource, string source, LibraryForm form)
+    public static string ExecuteWithLibrary(string librarySource, string source, LibraryForm form, string? otherSource = null)
     {
         var (_, library) = AllRunner().WithAssemblyName("Library").CreateDriver(librarySource);
         var context = new AssemblyLoadContext(null, isCollectible: true);
@@ -126,7 +132,8 @@ internal static class GeneratorTestHelper
             LibraryForm.OtherFrameworkProject => WithOwnReference(library).ToMetadataReference(),
             _ => CreateReferenceAssembly(library)
         };
-        return Invoke(AllRunner().WithReference(reference).Run(source).LoadAssembly(context));
+        var runner = AllRunner().WithReference(reference);
+        return Invoke((otherSource is null ? runner : runner.WithGeneratedSource(otherSource)).Run(source).LoadAssembly(context));
     }
 
     private static Compilation WithOwnReference(Compilation library)

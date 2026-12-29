@@ -20,8 +20,6 @@ public sealed class ToStringGenerator : IIncrementalGenerator
     private const string IgnoreAttributeName = "BunnyTail.CommonCode.IgnoreToStringAttribute";
     private const string FormatAttributeName = "BunnyTail.CommonCode.ToStringFormatAttribute";
 
-    private const string GenericEnumerableName = "System.Collections.Generic.IEnumerable`1";
-
     private const string OptionPrefix = "CommonCodeGeneratorToString";
 
     private const string EncodedOptionPrefix = "_CommonCodeGeneratorToString";
@@ -383,7 +381,9 @@ public sealed class ToStringGenerator : IIncrementalGenerator
 
     private static MemberModel GetMemberModel(ISymbol symbol, ITypeSymbol type, bool isField, Compilation compilation, Location typeLocation, List<DiagnosticInfo> diagnostics, List<DiagnosticInfo> typeDiagnostics)
     {
-        var (hasElements, isNullAssignable, isElementNullAssignable) = GetMemberType(type);
+        var (hasElements, isNullAssignable, elementType) = GetMemberType(type);
+        var isElementNullAssignable = (elementType is not null) && elementType.CanBeNull();
+        var isElementUndefined = elementType is { TypeKind: TypeKind.Error };
 
         var format = default(string?);
         var maskPattern = default(string?);
@@ -393,35 +393,10 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         var attr = GetFormatAttribute(symbol);
         if (attr is not null)
         {
-            if ((attr.ConstructorArguments.Length > 0) && (attr.ConstructorArguments[0].Value is string formatValue))
-            {
-                format = formatValue;
-            }
-
-            foreach (var argument in attr.NamedArguments)
-            {
-                switch (argument.Key)
-                {
-                    case "MaxLength":
-                        if (argument.Value.Value is int maxLengthValue)
-                        {
-                            maxLength = maxLengthValue;
-                        }
-                        break;
-                    case "MaskChar":
-                        if (argument.Value.Value is char maskCharValue)
-                        {
-                            maskChar = maskCharValue;
-                        }
-                        break;
-                    case "MaskPattern":
-                        if (argument.Value.Value is string maskPatternValue)
-                        {
-                            maskPattern = maskPatternValue;
-                        }
-                        break;
-                }
-            }
+            attr.TryGetConstructorArgument(0, out format);
+            attr.TryGetNamedArgument("MaxLength", out maxLength);
+            attr.TryGetNamedArgument("MaskChar", out maskChar);
+            attr.TryGetNamedArgument("MaskPattern", out maskPattern);
 
             var location = GetSourceLocation(GetFormatDeclaration(symbol));
             if (location is not null)
@@ -437,7 +412,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             }
         }
 
-        var isWritable = IsFixedMask(maskPattern) || (type.IsRefLikeType ? IsCharSpan(type) : !PointerTypes.IsPointer(type));
+        var isWritable = IsFixedMask(maskPattern) || (type.CanBeRefStruct() ? IsCharSpan(type) : !PointerTypes.IsPointer(type));
         if (!isWritable)
         {
             typeDiagnostics.Add(new DiagnosticInfo(Diagnostics.ToStringMemberNotWritable, GetSourceLocation(symbol) ?? typeLocation, symbol.Name, type.ToDisplayString()));
@@ -460,6 +435,9 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             hasElements ? CollectionTypes.GetAssignedCondition(type) : null,
             isNullAssignable,
             isElementNullAssignable,
+            type.TypeKind == TypeKind.Error,
+            isElementUndefined,
+            (elementType ?? type).TypeKind == TypeKind.Dynamic,
             format,
             isFormattable,
             maxLength,
@@ -521,7 +499,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         }
     }
 
-    private static (bool HasElements, bool IsNullAssignable, bool IsElementNullAssignable) GetMemberType(ITypeSymbol typeSymbol)
+    private static (bool HasElements, bool IsNullAssignable, ITypeSymbol? ElementType) GetMemberType(ITypeSymbol typeSymbol)
     {
         var isNullAssignable = typeSymbol.CanBeNull();
 
@@ -529,24 +507,31 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         {
             if (typeSymbol is IArrayTypeSymbol arrayTypeSymbol)
             {
-                return (!PointerTypes.IsPointer(arrayTypeSymbol.ElementType), isNullAssignable, arrayTypeSymbol.ElementType.CanBeNull());
+                return (!PointerTypes.IsPointer(arrayTypeSymbol.ElementType), isNullAssignable, arrayTypeSymbol.ElementType);
             }
 
-            if (typeSymbol.HasFullyQualifiedMetadataName(GenericEnumerableName))
+            var enumerable = CollectionTypes.FindEnumerable(typeSymbol, CollectionTypes.GetInterfaces(typeSymbol), out var isAmbiguous);
+            if ((isAmbiguous ? GetEnumeratedType(typeSymbol) : enumerable?.TypeArguments[0]) is { } elementType)
             {
-                return (true, isNullAssignable, ((INamedTypeSymbol)typeSymbol).TypeArguments[0].CanBeNull());
-            }
-
-            foreach (var iface in typeSymbol.AllInterfaces)
-            {
-                if (iface.HasFullyQualifiedMetadataName(GenericEnumerableName))
-                {
-                    return (true, isNullAssignable, iface.TypeArguments[0].CanBeNull());
-                }
+                return (!elementType.CanBeRefStruct(), isNullAssignable, elementType);
             }
         }
 
-        return (false, isNullAssignable, false);
+        return (false, isNullAssignable, null);
+    }
+
+    private static ITypeSymbol? GetEnumeratedType(ITypeSymbol typeSymbol)
+    {
+        for (var type = typeSymbol; type is not null; type = type.BaseType)
+        {
+            var method = type.GetMembers("GetEnumerator").OfType<IMethodSymbol>().FirstOrDefault(static x => (x.DeclaredAccessibility == Accessibility.Public) && !x.IsStatic && x.Parameters.IsEmpty);
+            if (method is not null)
+            {
+                return method.ReturnType.GetMembers("Current").OfType<IPropertySymbol>().FirstOrDefault()?.Type;
+            }
+        }
+
+        return null;
     }
 
     // ------------------------------------------------------------
@@ -841,7 +826,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         {
             builder
                 .Indent()
-                .Append("if (this.")
+                .Append(member.IsUndefined ? "if ((object?)this." : "if (this.")
                 .Append(CSharpIdentifier.Escape(member.Name))
                 .Append(" is not null)")
                 .NewLine();
@@ -919,7 +904,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
             .NewLine();
         builder
             .Indent()
-            .Append("foreach (var item in this.")
+            .Append(member.HasDynamicValue ? "foreach (object? item in this." : "foreach (var item in this.")
             .Append(CSharpIdentifier.Escape(member.Name))
             .Append(")")
             .NewLine();
@@ -962,7 +947,8 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         {
             builder
                 .Indent()
-                .Append("if (item is not null) { handler.AppendFormatted(item); } else { handler.AppendLiteral(\"")
+                .Append(member.IsElementUndefined ? "if ((object?)item" : "if (item")
+                .Append(" is not null) { handler.AppendFormatted(item); } else { handler.AppendLiteral(\"")
                 .Append(EscapeString(options.NullLiteral))
                 .Append("\"); }")
                 .NewLine();
@@ -995,7 +981,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         builder
             .Indent()
             .Append("handler.AppendFormatted(")
-            .Append("this.")
+            .Append(member.HasDynamicValue ? "(object?)this." : "this.")
             .Append(CSharpIdentifier.Escape(member.Name));
         if (!String.IsNullOrEmpty(member.Format))
         {
@@ -1067,7 +1053,7 @@ public sealed class ToStringGenerator : IIncrementalGenerator
                 return;
             }
 
-            builder.Indent().Append("if (this.").Append(CSharpIdentifier.Escape(member.Name)).Append(" is not null)").NewLine();
+            builder.Indent().Append(member.IsUndefined ? "if ((object?)this." : "if (this.").Append(CSharpIdentifier.Escape(member.Name)).Append(" is not null)").NewLine();
             builder.BeginScope();
             BuildAppendLiteral(builder, shortText);
             builder.EndScope();
@@ -1189,19 +1175,30 @@ public sealed class ToStringGenerator : IIncrementalGenerator
                 .Append(name)
                 .Append(" is global::System.IFormattable formattable ? formattable.ToString(\"")
                 .Append(EscapeString(member.Format!))
-                .Append("\", null) : this.")
-                .Append(name)
-                .Append(member.IsNullAssignable ? "?.ToString();" : ".ToString();")
-                .NewLine();
+                .Append("\", null) : ");
+            BuildToString(builder, member, name);
         }
         else
         {
-            builder
-                .Append("this.")
-                .Append(name)
-                .Append(member.IsNullAssignable ? "?.ToString();" : ".ToString();")
-                .NewLine();
+            BuildToString(builder, member, name);
         }
+    }
+
+    private static void BuildToString(SourceBuilder builder, MemberModel member, string name)
+    {
+        if (member.IsUndefined)
+        {
+            builder.Append("(object?)this.").Append(name).Append(" is not null ? this.").Append(name).Append(".ToString() : null;").NewLine();
+            return;
+        }
+
+        var isDynamic = member is { HasDynamicValue: true, HasElements: false };
+        builder
+            .Append(isDynamic ? "((object?)this." : "this.")
+            .Append(name)
+            .AppendIf(isDynamic, ")")
+            .Append(member.IsNullAssignable ? "?.ToString();" : ".ToString();")
+            .NewLine();
     }
 
     private static void BuildNullBranch(SourceBuilder builder, OptionModel options)
@@ -1375,6 +1372,9 @@ public sealed class ToStringGenerator : IIncrementalGenerator
         string? AssignedCondition,
         bool IsNullAssignable,
         bool IsElementNullAssignable,
+        bool IsUndefined,
+        bool IsElementUndefined,
+        bool HasDynamicValue,
         string? Format,
         bool IsFormattable,
         int MaxLength,

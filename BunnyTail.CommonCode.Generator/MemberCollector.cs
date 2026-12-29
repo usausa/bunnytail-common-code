@@ -110,7 +110,7 @@ internal static class MemberCollector
         return false;
     }
 
-    private static SyntaxNode? GetCompleteDeclaration(IPropertySymbol property)
+    public static SyntaxNode? GetCompleteDeclaration(IPropertySymbol property)
     {
         var syntax = property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
         if ((syntax is PropertyDeclarationSyntax declaration) &&
@@ -166,13 +166,16 @@ internal static class MemberCollector
         symbol.DeclaringSyntaxReferences.Any(static x => (x.GetSyntax() is MemberDeclarationSyntax declaration) && HasObsoleteAttribute(declaration.AttributeLists)) ||
         ((symbol is IMethodSymbol { PartialImplementationPart: { } implementation }) && CanBeObsolete(implementation));
 
-    public static bool CanBeObsolete(IPropertySymbol property)
+    public static bool CanBeObsolete(IPropertySymbol property) =>
+        CanBeObsolete(property, GetCompleteDeclaration(property));
+
+    public static bool CanBeObsolete(IPropertySymbol property, SyntaxNode? declaration)
     {
         var isOverridden = false;
         for (var current = property; current is not null; current = current.OverriddenProperty)
         {
-            if (CanBeObsolete(current, isOverridden) ||
-                ((current.OriginalDefinition.PartialImplementationPart is { } implementation) && CanBeObsolete(implementation, isOverridden)))
+            if (CanBeObsolete(isOverridden ? GetCompleteDeclaration(current) : declaration, isOverridden) ||
+                ((current.OriginalDefinition.PartialImplementationPart is { } implementation) && CanBeObsolete(GetCompleteDeclaration(implementation), isOverridden)))
             {
                 return true;
             }
@@ -183,9 +186,9 @@ internal static class MemberCollector
         return false;
     }
 
-    private static bool CanBeObsolete(IPropertySymbol property, bool includesProperty)
+    private static bool CanBeObsolete(SyntaxNode? syntax, bool includesProperty)
     {
-        if (GetCompleteDeclaration(property) is not { } syntax)
+        if (syntax is null)
         {
             return true;
         }

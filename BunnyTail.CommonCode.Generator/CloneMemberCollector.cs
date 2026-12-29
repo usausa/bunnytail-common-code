@@ -40,15 +40,29 @@ internal sealed record CloneMember(ISymbol Symbol, ISymbol? Associated, IReadOnl
 
     public bool IsWritable { get; init; }
 
+    public bool HasAccessorLogic { get; init; }
+
+    public bool IsFieldNamed { get; init; }
+
+    public bool HasParameterAttribute { get; init; }
+
+    public bool IsInitOnly => Symbol is IPropertySymbol { SetMethod.IsInitOnly: true };
+
     public bool IsPublic => Any(static x => x.DeclaredAccessibility == Accessibility.Public);
 
     public bool IsRequired => Symbol is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true };
+
+    public CloneMember? GetStorage() =>
+        (Associated is IFieldSymbol field) && (field.Type.IsValueType || SymbolEqualityComparer.Default.Equals(field.Type, Type))
+            ? new CloneMember(field, field.AssociatedSymbol, [], IsFieldNamed)
+            : null;
 
     public bool Any(Func<ISymbol, bool> predicate) =>
         predicate(Symbol) || ((Associated is not null) && predicate(Associated)) || ReturningProperties.Any(predicate);
 
     public bool HasAttribute(Func<ISymbol, bool> predicate) =>
-        predicate(Symbol) || ((Associated is not null) && predicate(Associated)) || ((ReturningProperties.Count > 0) && ReturningProperties.All(predicate));
+        predicate(Symbol) || ((Associated is not null) && predicate(Associated)) || ((ReturningProperties.Count > 0) && ReturningProperties.All(predicate)) ||
+        (HasParameterAttribute && (CloneMemberCollector.GetAttributedParameter(Symbol) is { } parameter) && predicate(parameter));
 }
 
 internal static class CloneMemberCollector
@@ -89,20 +103,31 @@ internal static class CloneMemberCollector
 
             var index = GetStoredFieldIndex(property, fields, backingFields);
             var field = index < 0 ? null : fields[index];
-            var canBeObsolete = MemberCollector.CanBeObsolete(property);
+            var declaration = MemberCollector.GetCompleteDeclaration(property);
+            var canBeObsolete = MemberCollector.CanBeObsolete(property, declaration);
             var isReadable = MemberCollector.IsReadable(property, symbol, compilation, canBeObsolete);
             var isWritten = isReadable && IsWritten(property, field, creation, compilation);
             if ((field is null) && (GetWrittenProperty(property, isReadable, isWritten, compilation) is { } writtenProperty))
             {
+                var writtenDeclaration = ReferenceEquals(writtenProperty, property) ? declaration : MemberCollector.GetCompleteDeclaration(writtenProperty);
                 members.Add(new CloneMember(writtenProperty, null, [property], isReadable)
                 {
                     IsReadFromBase = IsReadFromBase(property, symbol, canBeObsolete),
-                    IsWritable = MemberCollector.IsWritable(writtenProperty, symbol, compilation, canBeObsolete)
+                    IsWritable = MemberCollector.IsWritable(writtenProperty, symbol, compilation, canBeObsolete),
+                    HasAccessorLogic = HasAccessorLogic(writtenProperty, writtenDeclaration),
+                    HasParameterAttribute = HasParameterAttribute(writtenProperty, writtenDeclaration)
                 });
             }
             else if (isWritten)
             {
-                members.Add(new CloneMember(property, field, [], true) { IsWritable = MemberCollector.IsWritable(property, symbol, compilation, canBeObsolete) });
+                var hasAccessorLogic = (creation is CloneCreation.New or CloneCreation.With) && HasAccessorLogic(property, declaration);
+                members.Add(new CloneMember(property, field, [], true)
+                {
+                    IsWritable = MemberCollector.IsWritable(property, symbol, compilation, canBeObsolete),
+                    HasAccessorLogic = hasAccessorLogic,
+                    IsFieldNamed = (field is not null) && (hasAccessorLogic || (property.SetMethod is { IsInitOnly: true })) && Contains(visible, field),
+                    HasParameterAttribute = HasParameterAttribute(property, declaration)
+                });
                 if (field is not null)
                 {
                     stored[index] = true;
@@ -120,7 +145,10 @@ internal static class CloneMemberCollector
             if (!stored[i])
             {
                 names ??= new HashSet<ISymbol>(visible.OfType<IFieldSymbol>(), SymbolEqualityComparer.Default);
-                members.Add(new CloneMember(fields[i], fields[i].AssociatedSymbol, GetReturningProperties(returning[i]), names.Contains(fields[i])));
+                members.Add(new CloneMember(fields[i], fields[i].AssociatedSymbol, GetReturningProperties(returning[i]), names.Contains(fields[i]))
+                {
+                    HasParameterAttribute = (fields[i] is { IsImplicitlyDeclared: true, AssociatedSymbol: null }) && (GetAttributedParameter(fields[i]) is not null)
+                });
             }
         }
 
@@ -151,6 +179,129 @@ internal static class CloneMemberCollector
         }
     }
 
+    public static bool IsInitializedWithStatic(ISymbol symbol)
+    {
+        var name = GetName(symbol);
+        var type = symbol.ContainingType.OriginalDefinition;
+        foreach (var reference in symbol.OriginalDefinition.DeclaringSyntaxReferences)
+        {
+            if (IsStatic(GetInitializer(reference.GetSyntax()), type, null))
+            {
+                return true;
+            }
+        }
+
+        var isChained = false;
+        foreach (var constructor in type.InstanceConstructors)
+        {
+            if (CanBeCalledWithoutArguments(constructor) && (GetConstructorSyntax(constructor) is { } syntax))
+            {
+                if (IsInitializedWithStatic(syntax, name, type))
+                {
+                    return true;
+                }
+
+                isChained = isChained || syntax.Initializer.IsKind(SyntaxKind.ThisConstructorInitializer);
+            }
+        }
+
+        if (isChained)
+        {
+            foreach (var constructor in type.InstanceConstructors)
+            {
+                if (!CanBeCalledWithoutArguments(constructor) && (GetConstructorSyntax(constructor) is { } syntax) && IsInitializedWithStatic(syntax, name, type))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CanBeCalledWithoutArguments(IMethodSymbol constructor)
+    {
+        foreach (var parameter in constructor.Parameters)
+        {
+            if (!parameter.IsOptional && !parameter.IsParams)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static ConstructorDeclarationSyntax? GetConstructorSyntax(IMethodSymbol constructor) =>
+        constructor.DeclaringSyntaxReferences.IsEmpty ? null : constructor.DeclaringSyntaxReferences[0].GetSyntax() as ConstructorDeclarationSyntax;
+
+    private static bool IsInitializedWithStatic(ConstructorDeclarationSyntax constructor, string name, INamedTypeSymbol type)
+    {
+        if (constructor.Initializer is { RawKind: (int)SyntaxKind.ThisConstructorInitializer } initializer)
+        {
+            foreach (var argument in initializer.ArgumentList.Arguments)
+            {
+                if (IsStatic(argument.Expression, type, constructor))
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var node in constructor.DescendantNodes())
+        {
+            if ((node is AssignmentExpressionSyntax assignment) && (GetIdentifier(assignment.Left)?.Identifier.ValueText == name) && IsStatic(assignment.Right, type, constructor))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ExpressionSyntax? GetInitializer(SyntaxNode node) =>
+        node switch
+        {
+            VariableDeclaratorSyntax x => x.Initializer?.Value,
+            PropertyDeclarationSyntax x => x.Initializer?.Value,
+            _ => null
+        };
+
+    private static bool IsStatic(ExpressionSyntax? expression, INamedTypeSymbol type, ConstructorDeclarationSyntax? constructor) =>
+        expression switch
+        {
+            IdentifierNameSyntax x => !IsParameter(x, constructor) && (FindMember(type, x.Identifier.ValueText) is { IsStatic: true }),
+            MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax } => false,
+            MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax x } => !IsParameter(x, constructor) && (FindMember(type, x.Identifier.ValueText) is null or { IsStatic: true }),
+            MemberAccessExpressionSyntax x => (x.Expression is GenericNameSyntax or AliasQualifiedNameSyntax or PredefinedTypeSyntax) || IsStatic(x.Expression, type, constructor),
+            ParenthesizedExpressionSyntax x => IsStatic(x.Expression, type, constructor),
+            CastExpressionSyntax x => IsStatic(x.Expression, type, constructor),
+            PostfixUnaryExpressionSyntax x => IsStatic(x.Operand, type, constructor),
+            AssignmentExpressionSyntax x => IsStatic(x.Right, type, constructor),
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } x => IsStatic(x.Left, type, constructor) || IsStatic(x.Right, type, constructor),
+            ConditionalExpressionSyntax x => IsStatic(x.WhenTrue, type, constructor) || IsStatic(x.WhenFalse, type, constructor),
+            _ => false
+        };
+
+    private static bool IsParameter(IdentifierNameSyntax identifier, ConstructorDeclarationSyntax? constructor) =>
+        constructor?.ParameterList.Parameters.Any(x => x.Identifier.ValueText == identifier.Identifier.ValueText) == true;
+
+    private static ISymbol? FindMember(INamedTypeSymbol? type, string name)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers(name))
+            {
+                if (member is IFieldSymbol or IPropertySymbol)
+                {
+                    return member;
+                }
+            }
+        }
+
+        return type is null ? null : FindMember(type.ContainingType, name);
+    }
+
     private static IPropertySymbol? GetBackedProperty(IFieldSymbol field) =>
         field.OriginalDefinition.AssociatedSymbol is IPropertySymbol property ? property.PartialDefinitionPart ?? property : null;
 
@@ -167,6 +318,19 @@ internal static class CloneMemberCollector
         return properties.Exists(static x => x.DeclaredAccessibility == Accessibility.Public)
             ? properties.Where(static x => x.DeclaredAccessibility == Accessibility.Public).ToArray()
             : properties.ToArray();
+    }
+
+    private static bool HasParameterAttribute(IPropertySymbol property, SyntaxNode? declaration) =>
+        property.ContainingType.IsRecord &&
+        (declaration is null or ParameterSyntax { AttributeLists.Count: > 0 }) &&
+        (GetAttributedParameter(property) is not null);
+
+    public static IParameterSymbol? GetAttributedParameter(ISymbol symbol)
+    {
+        var name = GetName(symbol);
+        return symbol.ContainingType.InstanceConstructors
+            .SelectMany(static x => x.Parameters)
+            .FirstOrDefault(x => (x.Name == name) && !x.GetAttributes().IsEmpty);
     }
 
     private static bool IsSource(INamedTypeSymbol type, Compilation compilation) =>
@@ -272,6 +436,141 @@ internal static class CloneMemberCollector
             .Select(static x => x.GetSyntax())
             .Any(static x => x is AccessorDeclarationSyntax { Body: not null } or AccessorDeclarationSyntax { ExpressionBody: not null });
 
+    private static bool Contains(List<ISymbol> members, ISymbol symbol)
+    {
+        foreach (var member in members)
+        {
+            if (SymbolEqualityComparer.Default.Equals(member, symbol))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAccessorLogic(IPropertySymbol property, SyntaxNode? declaration)
+    {
+        var syntax = (declaration is null) || (property.OriginalDefinition.PartialImplementationPart is not null) ? GetSyntax(property) : declaration as PropertyDeclarationSyntax;
+        if (syntax is null)
+        {
+            return false;
+        }
+
+        var getter = default(string);
+        var setter = default(string);
+        var hasSetter = false;
+        foreach (var accessor in syntax.AccessorList?.Accessors ?? [])
+        {
+            if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+            {
+                getter = GetPassedName(accessor, static x => x);
+            }
+            else
+            {
+                hasSetter = true;
+                setter = GetPassedName(accessor, static x => x is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression, Right: IdentifierNameSyntax { Identifier.ValueText: "value" } } assignment ? assignment.Left : null);
+            }
+        }
+
+        return (getter is null) || ((getter != setter) && (hasSetter || (getter.Length > 0))) || (property.OriginalDefinition is { IsPartialDefinition: true, PartialImplementationPart: null });
+    }
+
+    private static PropertyDeclarationSyntax? GetSyntax(IPropertySymbol property) =>
+        (property.OriginalDefinition.PartialImplementationPart ?? property).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as PropertyDeclarationSyntax;
+
+    private static string? GetPassedName(AccessorDeclarationSyntax accessor, Func<ExpressionSyntax?, ExpressionSyntax?> selector)
+    {
+        if ((accessor.Body is null) && (accessor.ExpressionBody is null))
+        {
+            return string.Empty;
+        }
+
+        var expression = accessor.ExpressionBody?.Expression ?? (accessor.Body!.Statements.Count == 1 ? accessor.Body.Statements[0] : null) switch
+        {
+            ReturnStatementSyntax x => x.Expression,
+            ExpressionStatementSyntax x => x.Expression,
+            _ => null
+        };
+        return selector(expression) switch
+        {
+            FieldExpressionSyntax => string.Empty,
+            IdentifierNameSyntax x => x.Identifier.ValueText,
+            MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax, Name: IdentifierNameSyntax x } => x.Identifier.ValueText,
+            _ => null
+        };
+    }
+
+    public static List<(string Name, bool IsReplaced)> GetWrittenNames(IPropertySymbol property)
+    {
+        var names = new List<(string Name, bool IsReplaced)>();
+        foreach (var accessor in GetSyntax(property)?.AccessorList?.Accessors ?? [])
+        {
+            if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+            {
+                continue;
+            }
+
+            foreach (var node in accessor.DescendantNodes())
+            {
+                var written = (node is InvocationExpressionSyntax invocation) && invocation.ArgumentList.DescendantNodes().Any(static x => x is IdentifierNameSyntax { Identifier.ValueText: "value" })
+                    ? invocation.Expression
+                    : GetWrittenExpression(node);
+                if ((written is not null) && (GetRootName(written) is { } name))
+                {
+                    names.Add((name, written is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax }));
+                }
+            }
+        }
+
+        return names;
+    }
+
+    public static bool OnlyCallsMethods(IPropertySymbol property)
+    {
+        var isCalled = false;
+        foreach (var accessor in GetSyntax(property)?.AccessorList?.Accessors ?? [])
+        {
+            if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+            {
+                continue;
+            }
+
+            foreach (var node in accessor.DescendantNodes())
+            {
+                if ((node is ThisExpressionSyntax and not { Parent: MemberAccessExpressionSyntax }) ||
+                    (node is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression }))
+                {
+                    return false;
+                }
+
+                isCalled = isCalled || ((node is InvocationExpressionSyntax) && IsDiscarded(node));
+            }
+        }
+
+        return isCalled;
+    }
+
+    private static bool IsDiscarded(SyntaxNode node) =>
+        node.Parent switch
+        {
+            ExpressionStatementSyntax or ArrowExpressionClauseSyntax => true,
+            ConditionalAccessExpressionSyntax parent => IsDiscarded(parent),
+            _ => false
+        };
+
+    private static string? GetRootName(ExpressionSyntax expression) =>
+        expression switch
+        {
+            IdentifierNameSyntax x => x.Identifier.ValueText,
+            MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax } x => x.Name.Identifier.ValueText,
+            MemberAccessExpressionSyntax x => GetRootName(x.Expression),
+            ElementAccessExpressionSyntax x => GetRootName(x.Expression),
+            ParenthesizedExpressionSyntax x => GetRootName(x.Expression),
+            PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } x => GetRootName(x.Operand),
+            _ => null
+        };
+
     private static int GetStoredFieldIndex(IPropertySymbol property, List<IFieldSymbol> fields, Dictionary<ISymbol, int> backingFields)
     {
         for (var current = property; current is not null; current = current.OverriddenProperty)
@@ -310,7 +609,7 @@ internal static class CloneMemberCollector
 
     private static string? GetReturnedName(IPropertySymbol property)
     {
-        var syntax = (property.OriginalDefinition.PartialImplementationPart ?? property).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as PropertyDeclarationSyntax;
+        var syntax = GetSyntax(property);
         var getter = syntax?.AccessorList?.Accessors.FirstOrDefault(static x => x.IsKind(SyntaxKind.GetAccessorDeclaration));
         if ((syntax?.ExpressionBody ?? getter?.ExpressionBody) is { } body)
         {

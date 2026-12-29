@@ -96,54 +96,25 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         var accessorTypes = new List<INamedTypeSymbol>();
         var accessorNames = new HashSet<string>(StringComparer.Ordinal);
         var diagnostics = new List<DiagnosticInfo>();
+        var usings = default(List<UsingInfo>?);
         var allowsUnsafe = PointerTypes.AllowsUnsafe(compilation);
         var isUnsafe = false;
+        var hasLogic = target.Members.Exists(static x => x.HasAccessorLogic);
+        var setsClones = default(bool?);
+        var hasInitializerLogic = false;
+        var lastLogic = default((WriteStep Step, int Index)?);
         foreach (var member in target.Members)
         {
             var strategy = GetCloneStrategy(member, symbol, compilation);
-            if ((strategy == CloneStrategy.Ignore) && createsNew && !member.IsRequired)
+            var isInitialized = member.IsRequired && createsNew;
+            var storage = member.HasAccessorLogic && IsStored(member, strategy) ? member.GetStorage() : null;
+            if ((storage is null) || isInitialized || !AddMember(storage, member, GetStorageStrategy(storage, strategy, compilation), WriteStep.Storage))
             {
-                continue;
-            }
-
-            var access = GetWriteAccess(member, creation, out var memberName);
-            var isFilled = createsNew && (strategy == CloneStrategy.List) && (access != WriteAccess.Assignment);
-            if ((access == WriteAccess.None) && !isFilled)
-            {
-                continue;
-            }
-
-            var isCopied = copiesFields && (strategy is CloneStrategy.Direct or CloneStrategy.Shallow or CloneStrategy.Unknown or CloneStrategy.Reference);
-            var isCloned = !isCopied && (strategy != CloneStrategy.Reference);
-            var accessor = isCloned && (access is WriteAccess.Setter or WriteAccess.Field)
-                ? GetAccessor(member, symbol, compilation, access == WriteAccess.Field, memberName, accessorTypes, accessorNames)
-                : null;
-            var isWritten = isCloned && ((accessor is not null) || (isFilled && member.IsNamed) || ((access == WriteAccess.Assignment) && IsAssignable(member, allowsUnsafe)));
-
-            // Reference types with no known deep-clone method fall back to a shallow copy, but notify the user via a diagnostic
-            var isNotCloned = !isCopied && !isWritten;
-            if ((isNotCloned || (strategy is CloneStrategy.Unknown or CloneStrategy.Reference)) && IsReported(member, symbol, compilation))
-            {
-                diagnostics.Add(new DiagnosticInfo(
-                    isNotCloned ? Diagnostics.DeepCloneMemberNotCloned : Diagnostics.DeepCloneMemberShared,
-                    GetLocation(member.Symbol, syntax, compilation),
-                    member.Name,
-                    (isNotCloned ? member.Symbol.ContainingType : member.Type).ToDisplayString()));
-            }
-
-            if (isWritten)
-            {
-                members.Add(new MemberModel(
-                    member.Name,
-                    strategy is CloneStrategy.Array or CloneStrategy.List
-                        ? member.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)
-                        : string.Empty,
-                    strategy,
-                    GetWriteStep(member, strategy, creation, access, isFilled),
-                    member.IsNamed,
-                    (access != WriteAccess.Field) && member.IsReadFromBase,
-                    accessor));
-                isUnsafe = isUnsafe || (allowsUnsafe && (PointerTypes.ContainsPointer(member.Type) || ((accessor is not null) && PointerTypes.ContainsPointer(member.Symbol.ContainingType))));
+                AddMember(member, member, strategy, null);
+                if ((storage is not null) && isInitialized)
+                {
+                    AddMember(storage, member, GetStorageStrategy(storage, strategy, compilation), WriteStep.Storage);
+                }
             }
         }
 
@@ -151,6 +122,60 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         {
             members.Clear();
             accessorTypes.Clear();
+        }
+
+        if (lastLogic is { } last)
+        {
+            foreach (var member in target.Members)
+            {
+                if (!copiesFields && (member.HasAccessorLogic || !member.IsInitOnly))
+                {
+                    continue;
+                }
+
+                var restored = member.HasAccessorLogic || member.IsInitOnly ? member.GetStorage() : member;
+                if ((restored?.Symbol is IFieldSymbol or IPropertySymbol { SetMethod.IsInitOnly: false }) &&
+                    ((restored.Symbol is not IFieldSymbol { IsReadOnly: true }) || hasInitializerLogic) &&
+                    (GetCloneStrategy(member, symbol, compilation) is CloneStrategy.Direct or CloneStrategy.DeepClone) &&
+                    IsRestored(restored.Type, CloneStrategy.Direct, creation))
+                {
+                    AddMember(restored, member, GetCloneStrategy(restored.Type, compilation), WriteStep.Restore);
+                }
+            }
+
+            for (var i = 0; i < members.Count; i++)
+            {
+                var member = members[i];
+                if (member.CanBeRestored && ((member.Step < last.Step) || ((member.Step == last.Step) && (i < last.Index))))
+                {
+                    members[i] = member with { NeedsRestore = true };
+                }
+            }
+        }
+
+        foreach (var type in accessorTypes)
+        {
+            if (GetTypeArguments(type).Cast<ITypeParameterSymbol>().Any(static x => x.ConstraintTypes.Any(GeneratedTypes.IsUndefined)))
+            {
+                GeneratedTypes.AddUsings(ref usings, compilation, type);
+            }
+        }
+
+        var elementCopy = GetElementCopy(symbol, creation, out var elementOwner);
+        if ((elementOwner is not null) && (elementCopy == ElementCopy.None))
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.DeepCloneElementsNotCloned, syntax.Identifier.GetLocation(), symbol.ToDisplayString(), elementOwner.ToDisplayString()));
+        }
+        else if (elementOwner is not null)
+        {
+            isUnsafe = isUnsafe || (allowsUnsafe && PointerTypes.ContainsPointer(elementOwner));
+            if (GeneratedTypes.IsUndefined(elementOwner))
+            {
+                for (var type = symbol; type is not null; type = type.BaseType)
+                {
+                    GeneratedTypes.AddUsings(ref usings, compilation, type);
+                }
+            }
         }
 
         var className = symbol.GetDeclarationName();
@@ -161,15 +186,301 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
                 className,
                 symbol.GetDeclarationKeyword(),
                 symbol.IsValueType,
+                symbol.IsReadOnly,
                 creation,
+                elementCopy,
+                elementCopy is ElementCopy.List or ElementCopy.Collection ? elementOwner!.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable) : string.Empty,
+                lastLogic is not null,
                 GetMethodModifier(symbol, creation),
                 new EquatableArray<MemberModel>(members),
                 new EquatableArray<string>(accessorTypes.Select(static x => GetTypeParameterList(x))),
                 isUnsafe,
                 HintNameBuilder.BuildFromType(symbol, "DeepClone"),
-                symbol.ToDisplayString()),
+                symbol.ToDisplayString(),
+                usings is null ? default : new EquatableArray<UsingInfo>(usings)),
             new EquatableArray<DiagnosticInfo>(diagnostics));
+
+        bool IsStored(CloneMember member, CloneStrategy strategy) =>
+            strategy switch
+            {
+                CloneStrategy.Direct => !copiesFields,
+                CloneStrategy.Ignore when createsNew => false,
+                CloneStrategy.DeepClone when member.Type.IsValueType => true,
+                CloneStrategy.Unknown when member.Type.IsValueType => !copiesFields,
+                CloneStrategy.Shallow or CloneStrategy.Unknown or CloneStrategy.Reference when copiesFields => false,
+                _ => !(member.IsRequired && createsNew) && (member.Associated is IFieldSymbol field) && SymbolEqualityComparer.Default.Equals(field.Type, member.Type) &&
+                     (WritesToShared(member, symbol, compilation, target, copiesFields) || (copiesFields && MayChangeShared(member, symbol, compilation, target)))
+            };
+
+        bool IsWrittenBeforeSetters(CloneMember member, CloneStrategy strategy) =>
+            (strategy == CloneStrategy.Ignore) ||
+            (hasLogic && !member.HasAccessorLogic && (strategy is CloneStrategy.Shallow or CloneStrategy.Unknown or CloneStrategy.Reference) && (setsClones ??= SetsClones(target, symbol, compilation)));
+
+        bool AddMember(CloneMember member, CloneMember owner, CloneStrategy strategy, WriteStep? fixedStep)
+        {
+            if ((strategy == CloneStrategy.Ignore) && createsNew && !member.IsRequired)
+            {
+                return true;
+            }
+
+            var access = GetWriteAccess(member, creation, out var memberName);
+            var isFilled = createsNew && (fixedStep is null) && (strategy == CloneStrategy.List) && (access != WriteAccess.Assignment) &&
+                           ((access == WriteAccess.None) || !CloneMemberCollector.IsInitializedWithStatic(member.Symbol));
+            if ((access == WriteAccess.None) && !isFilled)
+            {
+                return true;
+            }
+
+            var isCopied = copiesFields && (fixedStep is null) && (strategy is CloneStrategy.Direct or CloneStrategy.Shallow or CloneStrategy.Unknown or CloneStrategy.Reference);
+            var isShared = !isCopied && member.HasAccessorLogic && (member.Associated is null) && WritesToShared(member, symbol, compilation, target, copiesFields);
+            var isCloned = !isCopied && !isShared && (strategy != CloneStrategy.Reference);
+            var accessor = isCloned && (access is WriteAccess.Setter or WriteAccess.Field)
+                ? GetAccessor(member, symbol, compilation, access == WriteAccess.Field, memberName, accessorTypes, accessorNames)
+                : null;
+            var isWritten = isCloned && ((accessor is not null) || (isFilled && member.IsNamed) || ((access == WriteAccess.Assignment) && IsAssignable(member, allowsUnsafe)));
+            if ((fixedStep is not null) && !isWritten)
+            {
+                return false;
+            }
+
+            // Reference types with no known deep-clone method fall back to a shallow copy, but notify the user via a diagnostic
+            var isNotCloned = !isCopied && !isShared && !isWritten;
+            if ((isNotCloned || (isShared && (strategy is not (CloneStrategy.Ignore or CloneStrategy.Direct))) || (strategy is CloneStrategy.Unknown or CloneStrategy.Reference) || ((strategy == CloneStrategy.Direct) && IsSourceValue(owner.Type, compilation) && HoldsShared(owner, symbol, compilation, target, copiesFields))) && IsReported(owner, symbol, compilation))
+            {
+                diagnostics.Add(new DiagnosticInfo(
+                    isNotCloned ? Diagnostics.DeepCloneMemberNotCloned : Diagnostics.DeepCloneMemberShared,
+                    GetLocation(owner.Symbol, syntax, compilation),
+                    owner.Name,
+                    (isNotCloned ? owner.Symbol.ContainingType : owner.Type).ToDisplayString()));
+            }
+
+            if (isWritten)
+            {
+                if ((accessor is not null) || (strategy is CloneStrategy.Array or CloneStrategy.List))
+                {
+                    GeneratedTypes.AddUsings(ref usings, compilation, symbol, member.Symbol, member.Type);
+                    GeneratedTypes.AddUsings(ref usings, compilation, symbol, member.Symbol, member.Symbol.ContainingType);
+                }
+
+                var step = fixedStep ?? GetWriteStep(member, strategy, creation, access, isFilled, IsWrittenBeforeSetters(member, strategy));
+                hasInitializerLogic = hasInitializerLogic || (member.HasAccessorLogic && (step == WriteStep.Initializer));
+                var setsBeforeFill = (step == WriteStep.Fill) && member.HasAccessorLogic && (accessor is { IsField: false });
+                if (setsBeforeFill)
+                {
+                    lastLogic = (WriteStep.Setter, Int32.MaxValue);
+                }
+                else if (member.HasAccessorLogic && (step is WriteStep.Initializer or WriteStep.Property or WriteStep.Setter) && ((lastLogic is null) || (step > lastLogic.Value.Step) || ((step == lastLogic.Value.Step) && (members.Count > lastLogic.Value.Index))))
+                {
+                    lastLogic = (step, members.Count);
+                }
+
+                members.Add(new MemberModel(
+                    member.Name,
+                    strategy is CloneStrategy.Array or CloneStrategy.List
+                        ? member.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)
+                        : (strategy == CloneStrategy.DeepClone) && !member.Type.HasAttribute(GenerateAttributeName)
+                            ? GetExplicitInterfaceName(member.Type, compilation)
+                            : string.Empty,
+                    GetValueStrategy(member.Type, strategy),
+                    step,
+                    member.IsNamed,
+                    (access != WriteAccess.Field) && member.IsReadFromBase,
+                    accessor,
+                    hasLogic && !copiesFields && (strategy is CloneStrategy.Direct or CloneStrategy.DeepClone) && !member.HasAccessorLogic && IsRestored(member.Type, strategy, creation) &&
+                    ((fixedStep is not null) || (step is WriteStep.Property or WriteStep.Setter) || ((step == WriteStep.Initializer) && !member.IsInitOnly)))
+                {
+                    SetsBeforeFill = setsBeforeFill
+                });
+                isUnsafe = isUnsafe || (allowsUnsafe && (PointerTypes.ContainsPointer(member.Type) || ((accessor is not null) && PointerTypes.ContainsPointer(member.Symbol.ContainingType))));
+            }
+
+            return true;
+        }
     }
+
+    private static CloneStrategy GetStorageStrategy(CloneMember storage, CloneStrategy strategy, Compilation compilation) =>
+        storage.Type.IsValueType && (strategy is CloneStrategy.Direct or CloneStrategy.DeepClone) ? GetCloneStrategy(storage.Type, compilation) : strategy;
+
+    private static CloneStrategy GetValueStrategy(ITypeSymbol type, CloneStrategy strategy) =>
+        (strategy, type) switch
+        {
+            (CloneStrategy.DeepClone, { IsValueType: false }) => strategy,
+            (CloneStrategy.DeepClone, INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }) => CloneStrategy.DeepCloneNullable,
+            (CloneStrategy.DeepClone, _) => CloneStrategy.DeepCloneValue,
+            _ => strategy
+        };
+
+    private static string GetExplicitInterfaceName(ITypeSymbol type, Compilation compilation)
+    {
+        var value = GetValueType(type);
+        var cloneable = GetInterfaces(value).First(x => IsDeepCloneableAs(x, value, compilation));
+        return NeedsInterfaceCast(value, cloneable)
+            ? cloneable.WithNullableAnnotation(ReferenceEquals(value, type) ? NullableAnnotation.None : NullableAnnotation.Annotated).ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable)
+            : string.Empty;
+    }
+
+    private static bool NeedsInterfaceCast(ITypeSymbol type, INamedTypeSymbol cloneable)
+    {
+        if (type is ITypeParameterSymbol typeParameter)
+        {
+            if ((FindClassConstraint(typeParameter) is not { } constraint) || !constraint.AllInterfaces.Contains(cloneable, SymbolEqualityComparer.Default))
+            {
+                return HasOtherDeepCloneable(type, cloneable);
+            }
+
+            type = constraint;
+        }
+
+        return type.TypeKind == TypeKind.Interface
+            ? type.GetMembers("DeepClone").IsEmpty && HasOtherDeepCloneable(type, cloneable)
+            : type.FindImplementationForInterfaceMember(cloneable.GetMembers()[0]) is IMethodSymbol { ExplicitInterfaceImplementations.IsEmpty: false };
+    }
+
+    private static ITypeSymbol? FindClassConstraint(ITypeParameterSymbol typeParameter)
+    {
+        foreach (var type in typeParameter.ConstraintTypes)
+        {
+            if ((type is ITypeParameterSymbol nested ? FindClassConstraint(nested) : type.TypeKind == TypeKind.Class ? type : null) is { } constraint)
+            {
+                return constraint;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasOtherDeepCloneable(ITypeSymbol type, INamedTypeSymbol cloneable) =>
+        GetInterfaces(type).Any(x => x.HasFullyQualifiedMetadataName(IDeepCloneableName) && !SymbolEqualityComparer.Default.Equals(x, cloneable));
+
+    private static bool IsSourceValue(ITypeSymbol type, Compilation compilation) =>
+        (GetValueType(type) is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } value) &&
+        (value.IsTupleType || SymbolEqualityComparer.Default.Equals(value.ContainingAssembly, compilation.Assembly));
+
+    private static bool HoldsShared(CloneMember member, INamedTypeSymbol symbol, Compilation compilation, CloneTarget target, bool copiesFields)
+    {
+        var count = GetSharedCount(member.Type, compilation);
+        foreach (var other in target.Members)
+        {
+            if ((count > 0) && other.HasAccessorLogic && (other.Associated is null) &&
+                (GetCloneStrategy(other, symbol, compilation) is CloneStrategy.DeepClone or CloneStrategy.InvariantArray or CloneStrategy.Array or CloneStrategy.List) &&
+                CloneMemberCollector.GetWrittenNames((IPropertySymbol)other.Symbol).Exists(x => member.Any(y => CloneMemberCollector.GetName(y) == x.Name)) &&
+                !WritesToShared(other, symbol, compilation, target, copiesFields))
+            {
+                count--;
+            }
+        }
+
+        return count > 0;
+    }
+
+    private static int GetSharedCount(ITypeSymbol type, Compilation compilation)
+    {
+        var count = 0;
+        var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var types = new Stack<ITypeSymbol>();
+        types.Push(type);
+        while (types.Count > 0)
+        {
+            var current = (INamedTypeSymbol)GetValueType(types.Pop());
+            if (!visited.Add(current) || (GetNestingDepth(current) > MaxNestingDepth))
+            {
+                continue;
+            }
+
+            var fields = current.IsTupleType ? current.TupleElements : current.GetMembers().OfType<IFieldSymbol>();
+            foreach (var field in fields)
+            {
+                if (field.IsStatic)
+                {
+                    continue;
+                }
+
+                var strategy = GetCloneStrategy(field.Type, compilation);
+                if (strategy is CloneStrategy.DeepClone or CloneStrategy.InvariantArray or CloneStrategy.Array or CloneStrategy.List)
+                {
+                    count++;
+                }
+                else if ((strategy == CloneStrategy.Direct) && IsSourceValue(field.Type, compilation))
+                {
+                    types.Push(field.Type);
+                }
+            }
+        }
+
+        return count;
+    }
+
+    private static bool SetsClones(CloneTarget target, INamedTypeSymbol symbol, Compilation compilation)
+    {
+        // ReSharper disable once LoopCanBeConvertedToQuery
+        foreach (var member in target.Members)
+        {
+            if ((member is { HasAccessorLogic: true, Type.IsValueType: false }) &&
+                (GetCloneStrategy(member, symbol, compilation) is CloneStrategy.DeepClone or CloneStrategy.InvariantArray or CloneStrategy.Array or CloneStrategy.List))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ITypeSymbol GetValueType(ITypeSymbol type) =>
+        type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : type;
+
+    private static bool WritesToShared(CloneMember member, INamedTypeSymbol symbol, Compilation compilation, CloneTarget target, bool copiesFields)
+    {
+        if (member.Symbol.OriginalDefinition is IPropertySymbol { IsPartialDefinition: true, PartialImplementationPart: null })
+        {
+            return false;
+        }
+
+        var names = CloneMemberCollector.GetWrittenNames((IPropertySymbol)member.Symbol);
+        var isGuessed = copiesFields && (member.Associated is null);
+        if (!isGuessed && names.TrueForAll(static x => x.IsReplaced))
+        {
+            return false;
+        }
+
+        var hasShared = false;
+        var isDetached = false;
+        foreach (var other in target.Members)
+        {
+            if ((other.Symbol is not IFieldSymbol) && (other.Associated is null))
+            {
+                continue;
+            }
+
+            if (!ReferenceEquals(other, member) && other.Any(IsChanged) && IsShared(other, symbol, compilation, copiesFields))
+            {
+                return true;
+            }
+
+            if (isGuessed)
+            {
+                hasShared = hasShared || IsShared(other, symbol, compilation, copiesFields);
+                isDetached = isDetached || other.Any(IsWritten);
+            }
+        }
+
+        return hasShared && !isDetached;
+
+        bool IsChanged(ISymbol x) => names.Contains((CloneMemberCollector.GetName(x), false));
+
+        bool IsWritten(ISymbol x) => names.Exists(y => y.Name == CloneMemberCollector.GetName(x));
+    }
+
+    private static bool MayChangeShared(CloneMember member, INamedTypeSymbol symbol, Compilation compilation, CloneTarget target) =>
+        target.Members.Exists(x => !ReferenceEquals(x, member) && ((x.Symbol is IFieldSymbol) || (x.Associated is not null)) && IsShared(x, symbol, compilation, true)) &&
+        CloneMemberCollector.OnlyCallsMethods((IPropertySymbol)member.Symbol);
+
+    private static bool IsShared(CloneMember member, INamedTypeSymbol symbol, Compilation compilation, bool copiesFields) =>
+        !member.Type.IsValueType && GetCloneStrategy(member, symbol, compilation) switch
+        {
+            CloneStrategy.Shallow or CloneStrategy.Unknown => true,
+            CloneStrategy.Reference => copiesFields,
+            _ => false
+        };
 
     private static CloneTarget GetCloneTarget(INamedTypeSymbol symbol, Compilation compilation)
     {
@@ -226,7 +537,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         (!member.Symbol.ContainingType.HasAttribute(GenerateAttributeName) &&
          !member.Any(x => (x is IPropertySymbol { DeclaredAccessibility: Accessibility.Public, SetMethod: { } setter }) && compilation.IsSymbolAccessibleWithin(setter, symbol)));
 
-    private static WriteStep GetWriteStep(CloneMember member, CloneStrategy strategy, CloneCreation creation, WriteAccess access, bool isFilled)
+    private static WriteStep GetWriteStep(CloneMember member, CloneStrategy strategy, CloneCreation creation, WriteAccess access, bool isFilled, bool isWrittenBeforeSetters)
     {
         if (isFilled)
         {
@@ -237,6 +548,11 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             ((member.Symbol is IPropertySymbol { SetMethod.IsInitOnly: true }) || (member.IsRequired && (creation == CloneCreation.New))))
         {
             return WriteStep.Initializer;
+        }
+
+        if (isWrittenBeforeSetters)
+        {
+            return WriteStep.Storage;
         }
 
         return member.Symbol switch
@@ -251,7 +567,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
     private static bool IsRestored(ITypeSymbol type, CloneStrategy strategy, CloneCreation creation) =>
         strategy switch
         {
-            CloneStrategy.Direct => type.IsUnmanagedType || (type.SpecialType == SpecialType.System_String),
+            CloneStrategy.Direct or CloneStrategy.DeepClone => type.IsUnmanagedType || (type.SpecialType == SpecialType.System_String),
             CloneStrategy.List => creation == CloneCreation.New,
             CloneStrategy.Shallow or CloneStrategy.Unknown => true,
             _ => false
@@ -330,7 +646,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
 
     private static bool CanBeWritten(ITypeSymbol type, ISymbol within, Compilation compilation, bool isInUnsafe) =>
         (type.CanBeNamedWithin(within, compilation) || (isInUnsafe && CanBeNamedInUnsafe(type, within, compilation))) &&
-        !type.ContainsType(x => (x.TypeKind == TypeKind.Error) || ((x.SpecialType == SpecialType.None) && MemberCollector.CanBeObsolete(x) && MemberCollector.IsObsoleteError(x, within)));
+        !type.ContainsType(x => (x.SpecialType == SpecialType.None) && MemberCollector.CanBeObsolete(x) && MemberCollector.IsObsoleteError(x, within));
 
     private static bool CanBeNamedInUnsafe(ITypeSymbol type, ISymbol within, Compilation compilation) =>
         PointerTypes.AllowsUnsafe(compilation) &&
@@ -377,7 +693,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             return strategy;
         }
 
-        return member.IsRequired ? CloneStrategy.Unknown : CloneStrategy.Reference;
+        return member.IsRequired || ((strategy == CloneStrategy.DeepClone) && member.Type.IsValueType) ? CloneStrategy.Unknown : CloneStrategy.Reference;
     }
 
     private static bool IsIgnored(ISymbol symbol) =>
@@ -388,9 +704,14 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
 
     private static CloneStrategy GetCloneStrategy(ITypeSymbol typeSymbol, Compilation compilation)
     {
-        if (typeSymbol.IsValueType || (typeSymbol.SpecialType == SpecialType.System_String))
+        if (typeSymbol.SpecialType == SpecialType.System_String)
         {
             return CloneStrategy.Direct;
+        }
+
+        if (typeSymbol.IsValueType)
+        {
+            return IsDeepCloneableValue(GetValueType(typeSymbol), compilation) ? CloneStrategy.DeepClone : CloneStrategy.Direct;
         }
 
         if (typeSymbol is IArrayTypeSymbol array)
@@ -405,6 +726,12 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
 
         return IsDeepCloneable(typeSymbol, compilation) ? CloneStrategy.DeepClone : CloneStrategy.Unknown;
     }
+
+    private static bool IsDeepCloneableValue(ITypeSymbol type, Compilation compilation) =>
+        (type.SpecialType == SpecialType.None) &&
+        (type.TypeKind is TypeKind.Struct or TypeKind.TypeParameter) &&
+        !SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly) &&
+        IsDeepCloneable(type, compilation);
 
     private static bool IsInvariantElement(ITypeSymbol type) =>
         type.TypeKind switch
@@ -431,7 +758,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         types.Push(type);
         while (types.Count > 0)
         {
-            var current = types.Pop();
+            var current = GetValueType(types.Pop());
             if (!visited.Add(current))
             {
                 continue;
@@ -474,8 +801,10 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             .ToArray();
 
     private static bool IsDeepCloneable(ITypeSymbol type, Compilation compilation) =>
-        GetInterfaces(type).Any(x => x.HasFullyQualifiedMetadataName(IDeepCloneableName) &&
-                                     compilation.ClassifyCommonConversion(x.TypeArguments[0], type).IsImplicit);
+        GetInterfaces(type).Any(x => IsDeepCloneableAs(x, type, compilation));
+
+    private static bool IsDeepCloneableAs(INamedTypeSymbol cloneable, ITypeSymbol type, Compilation compilation) =>
+        cloneable.HasFullyQualifiedMetadataName(IDeepCloneableName) && compilation.ClassifyCommonConversion(cloneable.TypeArguments[0], type).IsImplicit;
 
     private static IEnumerable<INamedTypeSymbol> GetInterfaces(ITypeSymbol type) =>
         type switch
@@ -484,6 +813,76 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             INamedTypeSymbol { TypeKind: TypeKind.Interface } named => named.AllInterfaces.Add(named),
             _ => type.AllInterfaces
         };
+
+    private static ElementCopy GetElementCopy(INamedTypeSymbol symbol, CloneCreation creation, out INamedTypeSymbol? owner)
+    {
+        owner = null;
+        if ((creation is not (CloneCreation.New or CloneCreation.MemberwiseClone)) || (symbol.BaseType is null or { SpecialType: SpecialType.System_Object }))
+        {
+            return ElementCopy.None;
+        }
+
+        var hidesItems = false;
+        var type = symbol;
+        while ((type is not null) && SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, symbol.ContainingAssembly))
+        {
+            hidesItems = hidesItems || !type.GetMembers("Items").IsEmpty;
+            type = type.BaseType;
+        }
+
+        if (type is null or { SpecialType: SpecialType.System_Object })
+        {
+            return ElementCopy.None;
+        }
+
+        var collection = default(INamedTypeSymbol);
+        foreach (var x in type.AllInterfaces)
+        {
+            var isGeneric = x.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_ICollection_T;
+            if ((isGeneric || x.HasFullyQualifiedMetadataName("System.Collections.ICollection")) &&
+                (type.FindImplementationForInterfaceMember(x.GetMembers("Count")[0]) is { IsAbstract: false }))
+            {
+                collection = x;
+                if (isGeneric)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (collection is null)
+        {
+            return ElementCopy.None;
+        }
+
+        owner = type;
+        if ((creation == CloneCreation.MemberwiseClone) || !collection.IsGenericType)
+        {
+            return ElementCopy.None;
+        }
+
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (IsList(current))
+            {
+                owner = current;
+                return ElementCopy.List;
+            }
+
+            if (CollectionTypes.IsReadOnlyCollection(current))
+            {
+                return ElementCopy.None;
+            }
+        }
+
+        if (!hidesItems && (type.HasFullyQualifiedMetadataName("System.Collections.ObjectModel.Collection`1") || type.HasFullyQualifiedMetadataName("System.Collections.ObjectModel.ObservableCollection`1")))
+        {
+            return ElementCopy.Items;
+        }
+
+        owner = collection;
+        return ElementCopy.Collection;
+    }
 
     private static bool IsList(ITypeSymbol type) =>
         type.HasFullyQualifiedMetadataName("System.Collections.Generic.List`1");
@@ -538,13 +937,15 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
 
         builder.AutoGenerated();
         builder.EnableNullable();
-        builder.Disable("CS0612, CS0618");
+        builder.Disable("CS0612, CS0618, CS8601, CS8607");
         builder.NewLine();
+        builder.Usings(type.Usings, false);
 
         if (!String.IsNullOrEmpty(type.Namespace))
         {
             builder.Namespace(type.Namespace);
             builder.NewLine();
+            builder.Usings(type.Usings, true);
         }
 
         foreach (var ct in containingTypes)
@@ -646,9 +1047,53 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
             }).NewLine();
         }
 
-        foreach (var member in members.Where(static x => x.Step is not (WriteStep.Initializer or WriteStep.Fill)))
+        if (type.ElementCopy == ElementCopy.List)
         {
-            BuildAssignment(builder, member, type.IsValueType);
+            builder.Indent().Append("var elements = (").Append(type.ElementOwner).Append(")clone;").NewLine();
+            builder.Indent().Append("elements.Clear();").NewLine();
+        }
+        else if (type.ElementCopy == ElementCopy.Collection)
+        {
+            BuildElements(builder, "var elements = (" + type.ElementOwner + ")this;", "var target = (" + type.ElementOwner + ")clone;");
+        }
+
+        foreach (var member in members.Where(static x => x.Step is WriteStep.Storage or WriteStep.Property or WriteStep.Setter))
+        {
+            BuildAssignment(builder, member, type);
+        }
+
+        foreach (var member in members.Where(static x => x.SetsBeforeFill))
+        {
+            builder.Indent()
+                .Append("if ((").Append(GetFilledList(member, "this")).Append(" is null) || (").Append(GetFilledList(member, "clone")).Append(" is null))")
+                .NewLine();
+            builder.BeginScope();
+            BuildFillSetter(builder, member.Accessor!);
+            builder.EndScope();
+        }
+
+        foreach (var member in members.Where(static x => x.Step == WriteStep.Field))
+        {
+            BuildAssignment(builder, member, type);
+        }
+
+        foreach (var member in members.Where(static x => x.NeedsRestore || (x.Step == WriteStep.Restore)))
+        {
+            BuildAssignment(builder, member, type);
+        }
+
+        if (type.ElementCopy == ElementCopy.List)
+        {
+            if (type.HasSetterLogic)
+            {
+                builder.Indent().Append("elements.Clear();").NewLine();
+            }
+
+            builder.Indent().Append("elements.AddRange(this);").NewLine();
+        }
+        else if (type.ElementCopy == ElementCopy.Items)
+        {
+            BuildElements(builder, "var elements = this.Items;", "var target = clone.Items;");
         }
 
         var lists = members.Where(static x => x.Step == WriteStep.Fill).ToArray();
@@ -684,7 +1129,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         PointerTypes.EndBody(builder, type.IsUnsafe); // DeepClone method
     }
 
-    private static void BuildAssignment(SourceBuilder builder, MemberModel member, bool isValueType)
+    private static void BuildAssignment(SourceBuilder builder, MemberModel member, TypeModel type)
     {
         builder.Indent();
         if (member.Accessor is null)
@@ -695,7 +1140,13 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         }
         else
         {
-            BuildAccessorCall(builder, member, member.Accessor, isValueType ? "ref clone" : "clone", isValueType && member.Accessor.IsField ? "ref clone" : GetReceiver(member));
+            var source = (type.IsValueType && member.Accessor.IsField, type.IsReadOnly) switch
+            {
+                (true, true) => "ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in this)",
+                (true, false) => "ref this",
+                _ => GetReceiver(member)
+            };
+            BuildAccessorCall(builder, member, member.Accessor, type.IsValueType ? "ref clone" : "clone", source);
         }
 
         builder.Append(";").NewLine();
@@ -704,14 +1155,27 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
     private static string GetReceiver(MemberModel member) =>
         member.IsReadFromBase ? "base" : "this";
 
+    private static void BuildElements(SourceBuilder builder, string source, string target)
+    {
+        builder.Indent().Append(source).NewLine();
+        builder.Indent().Append(target).NewLine();
+        builder.Indent().Append("if ((elements != target) && !target.IsReadOnly)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("target.Clear();").NewLine();
+        builder.Indent().Append("foreach (var element in elements)").NewLine();
+        builder.BeginScope();
+        builder.Indent().Append("target.Add(element);").NewLine();
+        builder.EndScope();
+        builder.EndScope();
+    }
+
     private static void BuildFill(SourceBuilder builder, MemberModel member, string suffix)
     {
-        var name = CSharpIdentifier.Escape(member.Name);
         var source = "source" + suffix;
         var target = "target" + suffix;
         builder.Indent()
-            .Append("if ((").Append(member.IsNamed ? "this." + name : GetAccessorExpression(member.Accessor!) + "(this)").Append(" is { } ").Append(source)
-            .Append(") && (").Append(member.IsNamed ? "clone." + name : GetAccessorExpression(member.Accessor!) + "(clone)").Append(" is { } ").Append(target)
+            .Append("if ((").Append(GetFilledList(member, "this")).Append(" is { } ").Append(source)
+            .Append(") && (").Append(GetFilledList(member, "clone")).Append(" is { } ").Append(target)
             .Append(") && (").Append(source).Append(" != ").Append(target).Append("))")
             .NewLine();
         builder.BeginScope();
@@ -719,14 +1183,20 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         builder.Indent().Append(target).Append(".AddRange(").Append(source).Append(");").NewLine();
         builder.EndScope();
 
-        if (member.Accessor is not null)
+        if ((member.Accessor is not null) && !member.SetsBeforeFill)
         {
             builder.Indent().Append("else").NewLine();
             builder.BeginScope();
-            builder.Indent().Append("__Clone").Append(member.Accessor.Name).Append("(this, clone);").NewLine();
+            BuildFillSetter(builder, member.Accessor);
             builder.EndScope();
         }
     }
+
+    private static string GetFilledList(MemberModel member, string target) =>
+        member.IsNamed ? target + "." + CSharpIdentifier.Escape(member.Name) : GetAccessorExpression(member.Accessor!) + "(" + target + ")";
+
+    private static void BuildFillSetter(SourceBuilder builder, AccessorModel accessor) =>
+        builder.Indent().Append("__Clone").Append(accessor.Name).Append("(this, clone);").NewLine();
 
     private static void BuildAccessor(SourceBuilder builder, AccessorModel accessor, string modifier, string refKind)
     {
@@ -789,7 +1259,10 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
                 break;
 
             case CloneStrategy.DeepClone:
-                builder.Append(source).Append(".DeepClone()");
+            case CloneStrategy.DeepCloneValue:
+            case CloneStrategy.DeepCloneNullable:
+                var operand = String.IsNullOrEmpty(member.TypeName) ? source : "((" + member.TypeName + ")" + source + ")";
+                builder.Append(operand).AppendIf(member.Strategy == CloneStrategy.DeepCloneNullable, "?").Append(".DeepClone()");
                 break;
 
             case CloneStrategy.InvariantArray:
@@ -816,6 +1289,14 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
     // Model
     // ------------------------------------------------------------
 
+    private enum ElementCopy
+    {
+        None,
+        List,
+        Items,
+        Collection
+    }
+
     private enum WriteStep
     {
         Initializer,
@@ -823,6 +1304,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         Property,
         Setter,
         Field,
+        Restore,
         Fill
     }
 
@@ -831,6 +1313,8 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         Ignore,
         Direct,
         DeepClone,
+        DeepCloneValue,
+        DeepCloneNullable,
         InvariantArray,
         Array,
         List,
@@ -839,7 +1323,7 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         Reference
     }
 
-    private sealed record CloneTarget(CloneCreation Creation, IReadOnlyList<CloneMember> Members)
+    private sealed record CloneTarget(CloneCreation Creation, List<CloneMember> Members)
     {
         public ITypeSymbol[]? FollowedTypes { get; set; }
     }
@@ -855,7 +1339,13 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         WriteStep Step,
         bool IsNamed,
         bool IsReadFromBase,
-        AccessorModel? Accessor);
+        AccessorModel? Accessor,
+        bool CanBeRestored)
+    {
+        public bool NeedsRestore { get; init; }
+
+        public bool SetsBeforeFill { get; init; }
+    }
 
     private sealed record AccessorModel(
         string Name,
@@ -873,11 +1363,16 @@ public sealed class DeepCloneGenerator : IIncrementalGenerator
         string ClassName,
         string Keyword,
         bool IsValueType,
+        bool IsReadOnly,
         CloneCreation Creation,
+        ElementCopy ElementCopy,
+        string ElementOwner,
+        bool HasSetterLogic,
         string Modifier,
         EquatableArray<MemberModel> Members,
         EquatableArray<string> AccessorTypes,
         bool IsUnsafe,
         string HintName,
-        string DisplayName) : IGeneratedType;
+        string DisplayName,
+        EquatableArray<UsingInfo> Usings) : IGeneratedType;
 }

@@ -287,6 +287,7 @@ public class DeepCloneTests
         Assert.Equal(original.Id, clone.Id);
         Assert.Equal(5, clone.Value);
         Assert.Equal(1, clone.Version);
+        Assert.Equal([5], clone.Items);
         Assert.Equal("Alice", original.Author.Name);
         Assert.Equal(1, original.Sizes[0]);
         Assert.Equal(["a"], original.Recent);
