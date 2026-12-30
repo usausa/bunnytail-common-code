@@ -1159,7 +1159,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0303NotImplementIDeepCloneableEmitsDiagnostic()
+    public void Btcc0304NotImplementIDeepCloneableEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1179,11 +1179,11 @@ public class DiagnosticTests
         var diagnostics = GeneratorTestHelper.GetDiagnostics<DeepCloneGenerator>(source);
 
         // Assert
-        Assert.Contains(diagnostics, static x => x.Id == "BTCC0303");
+        Assert.Contains(diagnostics, static x => x.Id == "BTCC0304");
     }
 
     [Fact]
-    public void Btcc0304PropertyMissingDeepCloneEmitsDiagnostic()
+    public void Btcc0305PropertyMissingDeepCloneEmitsDiagnostic()
     {
         var diagnostics = GeneratorTestHelper.GetDiagnostics<DeepCloneGenerator>(
             """
@@ -1202,11 +1202,11 @@ public class DiagnosticTests
             }
             """);
 
-        Assert.Contains(diagnostics, static x => x.Id == "BTCC0304");
+        Assert.Contains(diagnostics, static x => x.Id == "BTCC0305");
     }
 
     [Fact]
-    public void Btcc0304GetOnlyPropertyEmitsDiagnostic()
+    public void Btcc0305GetOnlyPropertyEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1251,15 +1251,15 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0304 8 Member is not deep cloned, and its value is shared. member=[BaseMap], type=[System.Collections.Generic.Dictionary<int, int>]",
-                "BTCC0304 16 Member is not deep cloned, and its value is shared. member=[Map], type=[System.Collections.Generic.Dictionary<int, int>]",
-                "BTCC0304 30 Member is not deep cloned, and its value is shared. member=[Value], type=[object?]"
+                "BTCC0305 8 Member is not deep cloned, and its value is shared. member=[BaseMap], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0305 16 Member is not deep cloned, and its value is shared. member=[Map], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0305 30 Member is not deep cloned, and its value is shared. member=[Value], type=[object?]"
             ],
             diagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
-    public void Btcc0305NotWritablePropertyEmitsDiagnostic()
+    public void Btcc0306NotWritablePropertyEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1316,15 +1316,15 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0305 10 Member value is not cloned. member=[Id], type=[Test.Outer<int>.Base<string>]",
-                "BTCC0305 25 Member value is not cloned. member=[Value], type=[Test.Container.Hidden<int>]",
-                "BTCC0305 41 Member value is not cloned. member=[Value], type=[BunnyTail.CommonCode.DeepCloneUnknownData]"
+                "BTCC0306 10 Member value is not cloned. member=[Id], type=[Test.Outer<int>.Base<string>]",
+                "BTCC0306 25 Member value is not cloned. member=[Value], type=[Test.Container.Hidden<int>]",
+                "BTCC0306 41 Member value is not cloned. member=[Value], type=[BunnyTail.CommonCode.DeepCloneUnknownData]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
-    public void Btcc0305ReferenceAssemblyOfOldCompilerEmitsDiagnostic()
+    public void Btcc0306ReferenceAssemblyOfOldCompilerEmitsDiagnostic()
     {
         // Arrange
         const string librarySource =
@@ -1371,14 +1371,14 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0304 12 Member is not deep cloned, and its value is shared. member=[Tag], type=[object?]",
-                "BTCC0305 8 Member value is not cloned. member=[Id], type=[Library.Entity]"
+                "BTCC0305 12 Member is not deep cloned, and its value is shared. member=[Tag], type=[object?]",
+                "BTCC0306 8 Member value is not cloned. member=[Id], type=[Library.Entity]"
             ],
             diagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public void Btcc0304TypeOfOtherGeneratorEmitsDiagnostic()
+    public void Btcc0305TypeOfOtherGeneratorEmitsDiagnostic()
     {
         // Arrange
         const string otherSource =
@@ -1452,14 +1452,14 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0304 25 Member is not deep cloned, and its value is shared. member=[Value], type=[Handle]",
-                "BTCC0304 47 Member is not deep cloned, and its value is shared. member=[Value], type=[Handle]"
+                "BTCC0305 25 Member is not deep cloned, and its value is shared. member=[Value], type=[Handle]",
+                "BTCC0305 47 Member is not deep cloned, and its value is shared. member=[Value], type=[Handle]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
-    public void Btcc0305ObsoleteTypeEmitsDiagnostic()
+    public void Btcc0306ObsoleteTypeEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1537,18 +1537,18 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0305 37 Member value is not cloned. member=[Value], type=[Test.Data]",
-                "BTCC0305 40 Member value is not cloned. member=[Values], type=[Test.Data]",
-                "BTCC0305 43 Member value is not cloned. member=[current], type=[Test.Data]",
-                "BTCC0305 46 Member value is not cloned. member=[nested], type=[Test.Data]",
-                "BTCC0305 21 Member value is not cloned. member=[last], type=[Test.OldBase<int>]",
-                "BTCC0305 27 Member value is not cloned. member=[first], type=[Test.AgingBase<int>]"
+                "BTCC0306 37 Member value is not cloned. member=[Value], type=[Test.Data]",
+                "BTCC0306 40 Member value is not cloned. member=[Values], type=[Test.Data]",
+                "BTCC0306 43 Member value is not cloned. member=[current], type=[Test.Data]",
+                "BTCC0306 46 Member value is not cloned. member=[nested], type=[Test.Data]",
+                "BTCC0306 21 Member value is not cloned. member=[last], type=[Test.OldBase<int>]",
+                "BTCC0306 27 Member value is not cloned. member=[first], type=[Test.AgingBase<int>]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
-    public void Btcc0305PointerWithoutUnsafeCodeEmitsDiagnostic()
+    public void Btcc0306PointerWithoutUnsafeCodeEmitsDiagnostic()
     {
         // Arrange
         const string librarySource =
@@ -1587,16 +1587,16 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0305 6 Member value is not cloned. member=[List], type=[Library.Buffer]",
-                "BTCC0305 6 Member value is not cloned. member=[Pointer], type=[Library.Buffer]",
-                "BTCC0305 6 Member value is not cloned. member=[ReadOnly], type=[Library.Buffer]"
+                "BTCC0306 6 Member value is not cloned. member=[List], type=[Library.Buffer]",
+                "BTCC0306 6 Member value is not cloned. member=[Pointer], type=[Library.Buffer]",
+                "BTCC0306 6 Member value is not cloned. member=[ReadOnly], type=[Library.Buffer]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
         Assert.Contains("clone.Count = this.Count;", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Btcc0305IgnoredFixedBufferEmitsDiagnostic()
+    public void Btcc0306IgnoredFixedBufferEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1620,11 +1620,11 @@ public class DiagnosticTests
 
         // Assert
         Assert.Empty(result.CompilationErrors);
-        Assert.Equal(["BTCC0305 11 Member value is not cloned. member=[Ignored], type=[Test.Data]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
+        Assert.Equal(["BTCC0306 11 Member value is not cloned. member=[Ignored], type=[Test.Data]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
-    public void Btcc0305ConstraintContainingPointerEmitsDiagnostic()
+    public void Btcc0306ConstraintContainingPointerEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1655,7 +1655,7 @@ public class DiagnosticTests
 
         // Assert
         Assert.Empty(result.CompilationErrors);
-        Assert.Equal(["BTCC0305 9 Member value is not cloned. member=[count], type=[Test.Base<System.Collections.Generic.List<int*[]>>]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
+        Assert.Equal(["BTCC0306 9 Member value is not cloned. member=[count], type=[Test.Base<System.Collections.Generic.List<int*[]>>]"], result.GeneratorDiagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
@@ -1722,7 +1722,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0304ReferenceOfCopiedInstanceEmitsDiagnostic()
+    public void Btcc0305ReferenceOfCopiedInstanceEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1812,23 +1812,23 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0304 15 Member is not deep cloned, and its value is shared. member=[service], type=[Test.IService]",
-                "BTCC0304 17 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>]",
-                "BTCC0304 19 Member is not deep cloned, and its value is shared. member=[handle], type=[nint]",
-                "BTCC0304 21 Member is not deep cloned, and its value is shared. member=[address], type=[nuint]",
-                "BTCC0304 23 Member is not deep cloned, and its value is shared. member=[pointer], type=[int*]",
-                "BTCC0304 25 Member is not deep cloned, and its value is shared. member=[function], type=[delegate*<void>]",
-                "BTCC0304 37 Member is not deep cloned, and its value is shared. member=[parent], type=[Test.Data?]",
-                "BTCC0304 51 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>]",
-                "BTCC0304 61 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>?]",
-                "BTCC0304 73 Member is not deep cloned, and its value is shared. member=[Service], type=[Test.IService]",
-                "BTCC0304 75 Member is not deep cloned, and its value is shared. member=[Parent], type=[Test.RequiredData?]"
+                "BTCC0305 15 Member is not deep cloned, and its value is shared. member=[service], type=[Test.IService]",
+                "BTCC0305 17 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0305 19 Member is not deep cloned, and its value is shared. member=[handle], type=[nint]",
+                "BTCC0305 21 Member is not deep cloned, and its value is shared. member=[address], type=[nuint]",
+                "BTCC0305 23 Member is not deep cloned, and its value is shared. member=[pointer], type=[int*]",
+                "BTCC0305 25 Member is not deep cloned, and its value is shared. member=[function], type=[delegate*<void>]",
+                "BTCC0305 37 Member is not deep cloned, and its value is shared. member=[parent], type=[Test.Data?]",
+                "BTCC0305 51 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0305 61 Member is not deep cloned, and its value is shared. member=[map], type=[System.Collections.Generic.Dictionary<int, int>?]",
+                "BTCC0305 73 Member is not deep cloned, and its value is shared. member=[Service], type=[Test.IService]",
+                "BTCC0305 75 Member is not deep cloned, and its value is shared. member=[Parent], type=[Test.RequiredData?]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public void Btcc0304RecordSetterWritingIntoSharedMemberEmitsDiagnostic()
+    public void Btcc0305RecordSetterWritingIntoSharedMemberEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -1956,16 +1956,16 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0304 23 Member is not deep cloned, and its value is shared. member=[Items], type=[System.Collections.Generic.List<int>?]",
-                "BTCC0304 49 Member is not deep cloned, and its value is shared. member=[HelperItems], type=[System.Collections.Generic.List<int>?]",
-                "BTCC0304 70 Member is not deep cloned, and its value is shared. member=[Items], type=[System.Collections.Generic.List<int>?]",
-                "BTCC0304 84 Member is not deep cloned, and its value is shared. member=[Linked], type=[Test.Store?]"
+                "BTCC0305 23 Member is not deep cloned, and its value is shared. member=[Items], type=[System.Collections.Generic.List<int>?]",
+                "BTCC0305 49 Member is not deep cloned, and its value is shared. member=[HelperItems], type=[System.Collections.Generic.List<int>?]",
+                "BTCC0305 70 Member is not deep cloned, and its value is shared. member=[Items], type=[System.Collections.Generic.List<int>?]",
+                "BTCC0305 84 Member is not deep cloned, and its value is shared. member=[Linked], type=[Test.Store?]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public void Btcc0304GetOnlyListOfReferencedProjectEmitsNoDiagnostic()
+    public void Btcc0305GetOnlyListOfReferencedProjectEmitsNoDiagnostic()
     {
         // Arrange
         const string librarySource =
@@ -2013,14 +2013,14 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0304 15 Member is not deep cloned, and its value is shared. member=[Link], type=[System.Uri?]",
-                "BTCC0304 9 Member is not deep cloned, and its value is shared. member=[Link], type=[System.Uri?]"
+                "BTCC0305 15 Member is not deep cloned, and its value is shared. member=[Link], type=[System.Uri?]",
+                "BTCC0305 9 Member is not deep cloned, and its value is shared. member=[Link], type=[System.Uri?]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public void Btcc0304StructHoldingClonedMembersEmitsDiagnostic()
+    public void Btcc0305StructHoldingClonedMembersEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -2189,22 +2189,22 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0304 108 Member is not deep cloned, and its value is shared. member=[pair], type=[(System.Collections.Generic.List<int>? Items, int Count)]",
-                "BTCC0304 110 Member is not deep cloned, and its value is shared. member=[Items], type=[System.Collections.Generic.List<int>?]",
-                "BTCC0304 124 Member is not deep cloned, and its value is shared. member=[raw], type=[Test.Raw]",
-                "BTCC0304 150 Member is not deep cloned, and its value is shared. member=[link], type=[Test.Link?]",
-                "BTCC0304 29 Member is not deep cloned, and its value is shared. member=[Raw], type=[Test.Raw]",
-                "BTCC0304 31 Member is not deep cloned, and its value is shared. member=[Outer], type=[Test.Outer?]",
-                "BTCC0304 33 Member is not deep cloned, and its value is shared. member=[Pair], type=[(Test.Bag Bag, int Count)]",
-                "BTCC0304 45 Member is not deep cloned, and its value is shared. member=[raw], type=[Test.Raw]",
-                "BTCC0304 59 Member is not deep cloned, and its value is shared. member=[hidden], type=[Test.Raw]",
-                "BTCC0304 61 Member is not deep cloned, and its value is shared. member=[replaced], type=[Test.Raw]"
+                "BTCC0305 108 Member is not deep cloned, and its value is shared. member=[pair], type=[(System.Collections.Generic.List<int>? Items, int Count)]",
+                "BTCC0305 110 Member is not deep cloned, and its value is shared. member=[Items], type=[System.Collections.Generic.List<int>?]",
+                "BTCC0305 124 Member is not deep cloned, and its value is shared. member=[raw], type=[Test.Raw]",
+                "BTCC0305 150 Member is not deep cloned, and its value is shared. member=[link], type=[Test.Link?]",
+                "BTCC0305 29 Member is not deep cloned, and its value is shared. member=[Raw], type=[Test.Raw]",
+                "BTCC0305 31 Member is not deep cloned, and its value is shared. member=[Outer], type=[Test.Outer?]",
+                "BTCC0305 33 Member is not deep cloned, and its value is shared. member=[Pair], type=[(Test.Bag Bag, int Count)]",
+                "BTCC0305 45 Member is not deep cloned, and its value is shared. member=[raw], type=[Test.Raw]",
+                "BTCC0305 59 Member is not deep cloned, and its value is shared. member=[hidden], type=[Test.Raw]",
+                "BTCC0305 61 Member is not deep cloned, and its value is shared. member=[replaced], type=[Test.Raw]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public void Btcc0304StructWithoutClonedMembersEmitsNoDiagnostic()
+    public void Btcc0305StructWithoutClonedMembersEmitsNoDiagnostic()
     {
         // Arrange
         const string source =
@@ -2283,7 +2283,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0304StructContainingItselfEmitsNoDiagnostic()
+    public void Btcc0305StructContainingItselfEmitsNoDiagnostic()
     {
         // Arrange
         const string source =
@@ -2320,7 +2320,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0305NonPublicReferenceEmitsDiagnostic()
+    public void Btcc0306NonPublicReferenceEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -2418,27 +2418,27 @@ public class DiagnosticTests
         Assert.Empty(result.CompilationErrors);
         Assert.Equal(
             [
-                "BTCC0304 16 Member is not deep cloned, and its value is shared. member=[PublicMap], type=[System.Collections.Generic.Dictionary<int, int>]",
-                "BTCC0304 62 Member is not deep cloned, and its value is shared. member=[shown], type=[System.Uri]",
-                "BTCC0305 10 Member value is not cloned. member=[baseMap], type=[Test.Base]",
-                "BTCC0305 12 Member value is not cloned. member=[baseItems], type=[Test.Base]",
-                "BTCC0305 14 Member value is not cloned. member=[baseParts], type=[Test.Base]",
-                "BTCC0305 20 Member value is not cloned. member=[BaseTag], type=[Test.Base]",
-                "BTCC0305 36 Member value is not cloned. member=[gate], type=[Test.Middle]",
-                "BTCC0305 44 Member value is not cloned. member=[handle], type=[Test.Data]",
-                "BTCC0305 46 Member value is not cloned. member=[pin], type=[Test.Data]",
-                "BTCC0305 48 Member value is not cloned. member=[pointer], type=[Test.Data]",
-                "BTCC0305 50 Member value is not cloned. member=[parent], type=[Test.Data]",
-                "BTCC0305 52 Member value is not cloned. member=[child], type=[Test.Data]",
-                "BTCC0305 54 Member value is not cloned. member=[link], type=[Test.Data]",
-                "BTCC0305 66 Member value is not cloned. member=[Next], type=[Test.Data]",
-                "BTCC0305 72 Member value is not cloned. member=[Internal], type=[Test.Data]"
+                "BTCC0305 16 Member is not deep cloned, and its value is shared. member=[PublicMap], type=[System.Collections.Generic.Dictionary<int, int>]",
+                "BTCC0305 62 Member is not deep cloned, and its value is shared. member=[shown], type=[System.Uri]",
+                "BTCC0306 10 Member value is not cloned. member=[baseMap], type=[Test.Base]",
+                "BTCC0306 12 Member value is not cloned. member=[baseItems], type=[Test.Base]",
+                "BTCC0306 14 Member value is not cloned. member=[baseParts], type=[Test.Base]",
+                "BTCC0306 20 Member value is not cloned. member=[BaseTag], type=[Test.Base]",
+                "BTCC0306 36 Member value is not cloned. member=[gate], type=[Test.Middle]",
+                "BTCC0306 44 Member value is not cloned. member=[handle], type=[Test.Data]",
+                "BTCC0306 46 Member value is not cloned. member=[pin], type=[Test.Data]",
+                "BTCC0306 48 Member value is not cloned. member=[pointer], type=[Test.Data]",
+                "BTCC0306 50 Member value is not cloned. member=[parent], type=[Test.Data]",
+                "BTCC0306 52 Member value is not cloned. member=[child], type=[Test.Data]",
+                "BTCC0306 54 Member value is not cloned. member=[link], type=[Test.Data]",
+                "BTCC0306 66 Member value is not cloned. member=[Next], type=[Test.Data]",
+                "BTCC0306 72 Member value is not cloned. member=[Internal], type=[Test.Data]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public void Btcc0305ReferenceToRelatedTypeEmitsDiagnostic()
+    public void Btcc0306ReferenceToRelatedTypeEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -2515,17 +2515,17 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0305 13 Member value is not cloned. member=[owner], type=[Test.Data]",
-                "BTCC0305 15 Member value is not cloned. member=[leaf], type=[Test.Data]",
-                "BTCC0305 17 Member value is not cloned. member=[next], type=[Test.Data]",
-                "BTCC0305 45 Member value is not cloned. member=[circle], type=[Test.Shape]",
-                "BTCC0305 59 Member value is not cloned. member=[item], type=[Test.Holder<T>]"
+                "BTCC0306 13 Member value is not cloned. member=[owner], type=[Test.Data]",
+                "BTCC0306 15 Member value is not cloned. member=[leaf], type=[Test.Data]",
+                "BTCC0306 17 Member value is not cloned. member=[next], type=[Test.Data]",
+                "BTCC0306 45 Member value is not cloned. member=[circle], type=[Test.Shape]",
+                "BTCC0306 59 Member value is not cloned. member=[item], type=[Test.Holder<T>]"
             ],
             diagnostics.Select(static x => Format(x)));
     }
 
     [Fact]
-    public void Btcc0306UnionEmitsDiagnostic()
+    public void Btcc0303UnionEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -2547,8 +2547,8 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0306 6 [GenerateDeepClone] cannot be used on a union. type=[Data]",
-                "BTCC0306 9 [GenerateDeepClone] cannot be used on a union. type=[NonPartial]"
+                "BTCC0303 6 [GenerateDeepClone] cannot be used on a union. type=[Data]",
+                "BTCC0303 9 [GenerateDeepClone] cannot be used on a union. type=[NonPartial]"
             ],
             diagnostics.Select(static x => Format(x)));
     }

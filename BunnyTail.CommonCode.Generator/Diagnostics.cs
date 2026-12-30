@@ -143,8 +143,17 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor DeepCloneNotImplementIDeepCloneable { get; } = new(
+    public static DiagnosticDescriptor DeepCloneUnion { get; } = new(
         id: "BTCC0303",
+        title: "GenerateDeepClone on a union",
+        messageFormat: "[GenerateDeepClone] cannot be used on a union. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
+
+    public static DiagnosticDescriptor DeepCloneNotImplementIDeepCloneable { get; } = new(
+        id: "BTCC0304",
         title: "Type does not implement IDeepCloneable",
         messageFormat: "[GenerateDeepClone] type must implement IDeepCloneable<T>. type=[{0}]",
         category: "Usage",
@@ -153,7 +162,7 @@ internal static class Diagnostics
         customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor DeepCloneMemberShared { get; } = new(
-        id: "BTCC0304",
+        id: "BTCC0305",
         title: "Member value shared",
         messageFormat: "Member is not deep cloned, and its value is shared. member=[{0}], type=[{1}]",
         category: "Usage",
@@ -161,21 +170,12 @@ internal static class Diagnostics
         isEnabledByDefault: true);
 
     public static DiagnosticDescriptor DeepCloneMemberNotCloned { get; } = new(
-        id: "BTCC0305",
+        id: "BTCC0306",
         title: "Member value not cloned",
         messageFormat: "Member value is not cloned. member=[{0}], type=[{1}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
-
-    public static DiagnosticDescriptor DeepCloneUnion { get; } = new(
-        id: "BTCC0306",
-        title: "GenerateDeepClone on a union",
-        messageFormat: "[GenerateDeepClone] cannot be used on a union. type=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor DeepCloneElementsNotCloned { get; } = new(
         id: "BTCC0307",

@@ -1502,7 +1502,7 @@ public class GeneratedCodeTests
                 public List<int>? Items;
             }
 
-            #pragma warning disable BTCC0304
+            #pragma warning disable BTCC0305
             [GenerateDeepClone]
             public partial class Data : IDeepCloneable<Data>
             {
@@ -1534,7 +1534,7 @@ public class GeneratedCodeTests
                     ignored.Items.Add(3);
                 }
             }
-            #pragma warning restore BTCC0304
+            #pragma warning restore BTCC0305
 
             public static class Program
             {
@@ -2371,7 +2371,7 @@ public class GeneratedCodeTests
         var problems = GeneratorTestHelper.GetProblemIds(source);
 
         // Assert
-        Assert.Equal(["BTCC0304"], problems);
+        Assert.Equal(["BTCC0305"], problems);
     }
 
     [Fact]
@@ -3483,7 +3483,7 @@ public class GeneratedCodeTests
                 void Restrict(int value);
             }
 
-            #pragma warning disable BTCC0304, BTCC0305
+            #pragma warning disable BTCC0305, BTCC0306
             public class Base : IData
             {
                 private readonly Store store = new();
@@ -3592,7 +3592,7 @@ public class GeneratedCodeTests
 
                 public override List<int>? Stored { get => base.Stored; }
             }
-            #pragma warning restore BTCC0304, BTCC0305
+            #pragma warning restore BTCC0305, BTCC0306
 
             public static class Program
             {
@@ -3725,7 +3725,7 @@ public class GeneratedCodeTests
 
             namespace Test;
 
-            #pragma warning disable BTCC0305
+            #pragma warning disable BTCC0306
             [GenerateDeepClone]
             public partial class Data : Entity, IDeepCloneable<Data>
             {
@@ -3752,7 +3752,7 @@ public class GeneratedCodeTests
                 [Obsolete("removed", true)]
                 public OldValue Old { get; }
             }
-            #pragma warning restore BTCC0305
+            #pragma warning restore BTCC0306
 
             [GenerateDeepClone]
             public partial class FixedNameData : NamedEntity, IDeepCloneable<FixedNameData>
@@ -4766,7 +4766,7 @@ public class GeneratedCodeTests
                 public Child DeepClone() => new() { Items = Items is null ? null : [.. Items] };
             }
 
-            #pragma warning disable BTCC0304
+            #pragma warning disable BTCC0305
             [GenerateDeepClone]
             public partial class Data<T> : IDeepCloneable<Data<T>>
             {
@@ -4848,7 +4848,7 @@ public class GeneratedCodeTests
                     Copied = 0;
                 }
             }
-            #pragma warning restore BTCC0304
+            #pragma warning restore BTCC0305
 
             public static class Program
             {
@@ -5035,7 +5035,7 @@ public class GeneratedCodeTests
                 public static void Register(List<int>? value) => Count += value?.Count ?? 0;
             }
 
-            #pragma warning disable BTCC0304, BTCC0305
+            #pragma warning disable BTCC0305, BTCC0306
             [GenerateDeepClone]
             public partial record Data : IDeepCloneable<Data>
             {
@@ -5213,7 +5213,7 @@ public class GeneratedCodeTests
 
                 private void SetItems(List<int>? value) => values["Items"] = value;
             }
-            #pragma warning restore BTCC0304, BTCC0305
+            #pragma warning restore BTCC0305, BTCC0306
 
             public static class Program
             {
@@ -6724,7 +6724,7 @@ public class GeneratedCodeTests
 
             namespace Test;
 
-            #pragma warning disable BTCC0304, BTCC0305
+            #pragma warning disable BTCC0305, BTCC0306
             [GenerateDeepClone]
             public partial class Node : IDeepCloneable<Node>
             {
@@ -6804,7 +6804,7 @@ public class GeneratedCodeTests
                     cache[Saved] = Saved;
                 }
             }
-            #pragma warning restore BTCC0304, BTCC0305
+            #pragma warning restore BTCC0305, BTCC0306
 
             public static class Program
             {
@@ -6843,7 +6843,7 @@ public class GeneratedCodeTests
 
             namespace Test;
 
-            #pragma warning disable BTCC0304, BTCC0305
+            #pragma warning disable BTCC0305, BTCC0306
             [GenerateDeepClone]
             public partial class Owner : IDeepCloneable<Owner>
             {
@@ -6929,7 +6929,7 @@ public class GeneratedCodeTests
 
                 public string State => $"unmarked{other is null}{last is null}";
             }
-            #pragma warning restore BTCC0304, BTCC0305
+            #pragma warning restore BTCC0305, BTCC0306
 
             public static class Program
             {
@@ -7056,7 +7056,7 @@ public class GeneratedCodeTests
 
             namespace Test;
 
-            #pragma warning disable BTCC0305
+            #pragma warning disable BTCC0306
             [GenerateDeepClone]
             public partial class Tree<T> : IDeepCloneable<Tree<T>>
             {
@@ -7081,7 +7081,7 @@ public class GeneratedCodeTests
                     public Outer<Inner>.Inner? Next { get; set; }
                 }
             }
-            #pragma warning restore BTCC0305
+            #pragma warning restore BTCC0306
 
             public static class Program
             {
@@ -7122,7 +7122,7 @@ public class GeneratedCodeTests
                 }
             }
 
-            #pragma warning disable BTCC0305
+            #pragma warning disable BTCC0306
             [GenerateDeepClone]
             public partial class Left : IDeepCloneable<Left>
             {
@@ -7136,7 +7136,7 @@ public class GeneratedCodeTests
             {
                 internal Left? Left { get; set; }
             }
-            #pragma warning restore BTCC0305
+            #pragma warning restore BTCC0306
 
             public static class Program
             {
@@ -13397,7 +13397,7 @@ public class GeneratedCodeTests
 
                 public int DiscountCache => discount.Cache;
 
-                #pragma warning disable BTCC0304
+                #pragma warning disable BTCC0305
                 internal Link Link
                 {
                     get;
@@ -13407,7 +13407,7 @@ public class GeneratedCodeTests
                         Hits++;
                     }
                 }
-                #pragma warning restore BTCC0304
+                #pragma warning restore BTCC0305
 
                 public Bag Bag
                 {
