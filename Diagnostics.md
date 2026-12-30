@@ -12,11 +12,11 @@
 |---|---|---|---|
 | BTCC0101 | ❌ Error | `[GenerateToString]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
 | BTCC0102 | ❌ Error | A base type seals `ToString()`, so it cannot be generated | Remove `[GenerateToString]`, or unseal `ToString()` in the base type |
-| BTCC0103 | ❌ Error | A member of a pointer type, of a ref struct type other than `Span<char>` / `ReadOnlySpan<char>`, or of a type parameter with `allows ref struct`, cannot be written | Mark the member with `[IgnoreToString]` |
+| BTCC0103 | ⚠️ Warning | `[ToStringFormat]` has no effect because the member is excluded by `[IgnoreToString]` | Remove `[ToStringFormat]`, or remove `[IgnoreToString]` |
 | BTCC0104 | ⚠️ Warning | A `CommonCodeGeneratorToString*` MSBuild property has a value that cannot be read, so its default is used | Set one of the values listed in the README |
-| BTCC0105 | ⚠️ Warning | `[ToStringFormat]` has no effect because the member is excluded by `[IgnoreToString]` | Remove `[ToStringFormat]`, or remove `[IgnoreToString]` |
-| BTCC0106 | ⚠️ Warning | `MaskChar` has no effect because `MaskPattern` takes precedence | Remove `MaskChar`, or remove `MaskPattern` |
-| BTCC0107 | ⚠️ Warning | `[ToStringFormat]` has no effective setting | Set a format option, or remove the attribute |
+| BTCC0105 | ⚠️ Warning | `MaskChar` has no effect because `MaskPattern` takes precedence | Remove `MaskChar`, or remove `MaskPattern` |
+| BTCC0106 | ⚠️ Warning | `[ToStringFormat]` has no effective setting | Set a format option, or remove the attribute |
+| BTCC0107 | ❌ Error | A member of a pointer type, of a ref struct type other than `Span<char>` / `ReadOnlySpan<char>`, or of a type parameter with `allows ref struct`, cannot be written | Mark the member with `[IgnoreToString]` |
 | BTCC0108 | ⚠️ Warning | The format of `[ToStringFormat]` has no effect because the member type does not implement `IFormattable` | Remove the format |
 
 ## Equality
@@ -32,9 +32,9 @@
 
 | ID | Severity | Description | How to fix |
 |---|---|---|---|
-| BTCC0301 | ❌ Error | `[GenerateDeepClone]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
-| BTCC0302 | ❌ Error | `[GenerateDeepClone]` is used on a ref struct, which cannot implement `IDeepCloneable<T>` | Remove `[GenerateDeepClone]` |
-| BTCC0303 | ❌ Error | `[GenerateDeepClone]` is used on a `union`, whose value cannot be deep cloned by the generated code | Remove `[GenerateDeepClone]`, and write `DeepClone` by hand if it is needed |
+| BTCC0301 | ❌ Error | `[GenerateDeepClone]` is used on a `union`, whose value cannot be deep cloned by the generated code | Remove `[GenerateDeepClone]`, and write `DeepClone` by hand if it is needed |
+| BTCC0302 | ❌ Error | `[GenerateDeepClone]` type or a type containing it is not declared partial, or the type is `file`-local | Declare the type and its containing types as `partial`, and the type without `file` |
+| BTCC0303 | ❌ Error | `[GenerateDeepClone]` is used on a ref struct, which cannot implement `IDeepCloneable<T>` | Remove `[GenerateDeepClone]` |
 | BTCC0304 | ❌ Error | `[GenerateDeepClone]` type does not implement `IDeepCloneable<T>` | Implement `IDeepCloneable<T>` on the type |
 | BTCC0305 | ⚠️ Warning | Member type does not implement `IDeepCloneable<T>` whose `T` is assignable to the member, the member is a struct of the same project or a tuple that holds an array, a `List<T>`, or an `IDeepCloneable<T>` without implementing it, the member can refer back to this type, or the member has no field of its own and its setter writes into another member whose value is shared (the value is copied shallow) | Implement `IDeepCloneable<T>` on the member type, or mark the member with `[ShallowClone]` to share the value or `[IgnoreClone]` to leave it out. To clone a member that can refer back, mark the reference to this type instead |
 | BTCC0306 | ⚠️ Warning | Non-public member is a reference or a native handle that cannot be cloned, the member can refer back to this type, or its field cannot be found or written (the value is not cloned, and the clone keeps the value set by its constructor) | Mark the member with `[ShallowClone]` to share the value or `[IgnoreClone]` to leave it out, give the property a setter that the type can call, or suppress the warning when the value is not needed. To clone a member that can refer back, mark the reference to this type instead |

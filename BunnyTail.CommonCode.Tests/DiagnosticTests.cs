@@ -217,116 +217,24 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0103RefStructMemberEmitsDiagnostic()
+    public void Btcc0103FormatOnIgnoredEmitsDiagnostic()
     {
-        // Arrange
-        const string source =
+        var diagnostics = GeneratorTestHelper.GetDiagnostics<ToStringGenerator>(
             """
-            using System;
-
             using BunnyTail.CommonCode;
 
             namespace Test;
 
             [GenerateToString]
-            public ref partial struct Data
+            public partial class Data
             {
-                [ToStringFormat("X2")]
-                public Span<int> Values { get; set; }
-
-                public ReadOnlySpan<char> Name { get; set; }
-
+                [IgnoreToString]
+                [ToStringFormat("X")]
                 public int Id { get; set; }
             }
-            """;
+            """);
 
-        // Act
-        var result = GeneratorTestHelper.Run<ToStringGenerator>(source);
-
-        // Assert
-        var diagnostic = Assert.Single(result.Problems);
-        Assert.Equal("BTCC0103", diagnostic.Id);
-        Assert.Contains("member=[Values]", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.DoesNotContain("this.Values", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Btcc0103PointerMemberEmitsDiagnostic()
-    {
-        // Arrange
-        const string source =
-            """
-            using BunnyTail.CommonCode;
-
-            namespace Test;
-
-            [GenerateToString]
-            public unsafe partial class Data
-            {
-                public int* Pointer { get; set; }
-
-                public void* Address { get; set; }
-
-                public delegate*<void> Function { get; set; }
-
-                [ToStringFormat(MaskPattern = "***##")]
-                public int* Masked { get; set; }
-
-                [ToStringFormat(MaskPattern = "#***")]
-                public int* MaskedTail { get; set; }
-
-                [ToStringFormat(MaskChar = '*')]
-                public int* Hidden { get; set; }
-
-                public int*[]? Array { get; set; }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.RunWithUnsafe<ToStringGenerator>(source);
-
-        // Assert
-        Assert.Empty(result.CompilationErrors);
-        Assert.Equal(
-            [
-                "BTCC0103 8 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Pointer], type=[int*]",
-                "BTCC0103 10 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Address], type=[void*]",
-                "BTCC0103 12 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Function], type=[delegate*<void>]",
-                "BTCC0103 15 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Masked], type=[int*]",
-                "BTCC0103 18 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[MaskedTail], type=[int*]",
-                "BTCC0103 21 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Hidden], type=[int*]"
-            ],
-            result.GeneratorDiagnostics.Select(static x => Format(x)));
-    }
-
-    [Fact]
-    public void RefStructFieldIsReportedOnlyWhenFieldsAreWritten()
-    {
-        // Arrange
-        const string source =
-            """
-            using System;
-
-            using BunnyTail.CommonCode;
-
-            namespace Test;
-
-            [GenerateToString]
-            public ref partial struct Data
-            {
-                public Span<int> Values;
-
-                public int Id { get; set; }
-            }
-            """;
-
-        // Act
-        var propertyOnly = GeneratorTestHelper.Run<ToStringGenerator>(source);
-        var withField = GeneratorTestHelper.RunWithOption<ToStringGenerator>("CommonCodeGeneratorToStringMembers", "PropertyAndField", source);
-
-        // Assert
-        Assert.Empty(propertyOnly.Problems);
-        Assert.Equal(["BTCC0103"], withField.Problems.Select(static x => x.Id));
+        Assert.Contains(diagnostics, static x => x.Id == "BTCC0103");
     }
 
     [Theory]
@@ -424,28 +332,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0105FormatOnIgnoredEmitsDiagnostic()
-    {
-        var diagnostics = GeneratorTestHelper.GetDiagnostics<ToStringGenerator>(
-            """
-            using BunnyTail.CommonCode;
-
-            namespace Test;
-
-            [GenerateToString]
-            public partial class Data
-            {
-                [IgnoreToString]
-                [ToStringFormat("X")]
-                public int Id { get; set; }
-            }
-            """);
-
-        Assert.Contains(diagnostics, static x => x.Id == "BTCC0105");
-    }
-
-    [Fact]
-    public void Btcc0106MaskCharAndMaskPatternEmitsDiagnostic()
+    public void Btcc0105MaskCharAndMaskPatternEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -466,11 +353,11 @@ public class DiagnosticTests
         var diagnostics = GeneratorTestHelper.GetDiagnostics<ToStringGenerator>(source);
 
         // Assert
-        Assert.Contains(diagnostics, static x => x.Id == "BTCC0106");
+        Assert.Contains(diagnostics, static x => x.Id == "BTCC0105");
     }
 
     [Fact]
-    public void Btcc0107NoEffectiveSettingEmitsDiagnostic()
+    public void Btcc0106NoEffectiveSettingEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -491,7 +378,120 @@ public class DiagnosticTests
         var diagnostics = GeneratorTestHelper.GetDiagnostics<ToStringGenerator>(source);
 
         // Assert
-        Assert.Contains(diagnostics, static x => x.Id == "BTCC0107");
+        Assert.Contains(diagnostics, static x => x.Id == "BTCC0106");
+    }
+
+    [Fact]
+    public void Btcc0107RefStructMemberEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public ref partial struct Data
+            {
+                [ToStringFormat("X2")]
+                public Span<int> Values { get; set; }
+
+                public ReadOnlySpan<char> Name { get; set; }
+
+                public int Id { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.Run<ToStringGenerator>(source);
+
+        // Assert
+        var diagnostic = Assert.Single(result.Problems);
+        Assert.Equal("BTCC0107", diagnostic.Id);
+        Assert.Contains("member=[Values]", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.DoesNotContain("this.Values", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Btcc0107PointerMemberEmitsDiagnostic()
+    {
+        // Arrange
+        const string source =
+            """
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public unsafe partial class Data
+            {
+                public int* Pointer { get; set; }
+
+                public void* Address { get; set; }
+
+                public delegate*<void> Function { get; set; }
+
+                [ToStringFormat(MaskPattern = "***##")]
+                public int* Masked { get; set; }
+
+                [ToStringFormat(MaskPattern = "#***")]
+                public int* MaskedTail { get; set; }
+
+                [ToStringFormat(MaskChar = '*')]
+                public int* Hidden { get; set; }
+
+                public int*[]? Array { get; set; }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithUnsafe<ToStringGenerator>(source);
+
+        // Assert
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(
+            [
+                "BTCC0107 8 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Pointer], type=[int*]",
+                "BTCC0107 10 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Address], type=[void*]",
+                "BTCC0107 12 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Function], type=[delegate*<void>]",
+                "BTCC0107 15 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Masked], type=[int*]",
+                "BTCC0107 18 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[MaskedTail], type=[int*]",
+                "BTCC0107 21 Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Hidden], type=[int*]"
+            ],
+            result.GeneratorDiagnostics.Select(static x => Format(x)));
+    }
+
+    [Fact]
+    public void RefStructFieldIsReportedOnlyWhenFieldsAreWritten()
+    {
+        // Arrange
+        const string source =
+            """
+            using System;
+
+            using BunnyTail.CommonCode;
+
+            namespace Test;
+
+            [GenerateToString]
+            public ref partial struct Data
+            {
+                public Span<int> Values;
+
+                public int Id { get; set; }
+            }
+            """;
+
+        // Act
+        var propertyOnly = GeneratorTestHelper.Run<ToStringGenerator>(source);
+        var withField = GeneratorTestHelper.RunWithOption<ToStringGenerator>("CommonCodeGeneratorToStringMembers", "PropertyAndField", source);
+
+        // Assert
+        Assert.Empty(propertyOnly.Problems);
+        Assert.Equal(["BTCC0107"], withField.Problems.Select(static x => x.Id));
     }
 
     [Theory]
@@ -536,7 +536,7 @@ public class DiagnosticTests
         Assert.Equal(
             [
                 $"BTCC0108 13 Member type does not implement IFormattable, and the format has no effect. member=[Value], type=[{type}]",
-                "BTCC0106 16 MaskChar is overridden by MaskPattern. member=[Masked]",
+                "BTCC0105 16 MaskChar is overridden by MaskPattern. member=[Masked]",
                 $"BTCC0108 16 Member type does not implement IFormattable, and the format has no effect. member=[Masked], type=[{type}]"
             ],
             result.GeneratorDiagnostics.Select(static x => Format(x)));
@@ -750,9 +750,9 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0105 33 Member is excluded by [IgnoreToString]. member=[Hidden]",
-                "BTCC0106 14 MaskChar is overridden by MaskPattern. member=[Both]",
-                "BTCC0107 17 [ToStringFormat] has no effective setting. member=[None]",
+                "BTCC0103 33 Member is excluded by [IgnoreToString]. member=[Hidden]",
+                "BTCC0105 14 MaskChar is overridden by MaskPattern. member=[Both]",
+                "BTCC0106 17 [ToStringFormat] has no effective setting. member=[None]",
                 "BTCC0108 20 Member type does not implement IFormattable, and the format has no effect. member=[Text], type=[string?]"
             ],
             diagnostics.Select(static x => Format(x)));
@@ -1121,7 +1121,7 @@ public class DiagnosticTests
     // ------------------------------------------------------------
 
     [Fact]
-    public void Btcc0301NonPartialDeepCloneEmitsDiagnostic()
+    public void Btcc0302NonPartialDeepCloneEmitsDiagnostic()
     {
         var diagnostics = GeneratorTestHelper.GetDiagnostics<DeepCloneGenerator>(
             """
@@ -1136,11 +1136,11 @@ public class DiagnosticTests
             }
             """);
 
-        Assert.Contains(diagnostics, static x => x.Id == "BTCC0301");
+        Assert.Contains(diagnostics, static x => x.Id == "BTCC0302");
     }
 
     [Fact]
-    public void Btcc0302RefStructEmitsDiagnostic()
+    public void Btcc0303RefStructEmitsDiagnostic()
     {
         var problems = GeneratorTestHelper.GetProblemIds(
             """
@@ -1155,7 +1155,7 @@ public class DiagnosticTests
             }
             """);
 
-        Assert.Equal(["BTCC0302"], problems);
+        Assert.Equal(["BTCC0303"], problems);
     }
 
     [Fact]
@@ -2525,7 +2525,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Btcc0303UnionEmitsDiagnostic()
+    public void Btcc0301UnionEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -2547,8 +2547,8 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0303 6 [GenerateDeepClone] cannot be used on a union. type=[Data]",
-                "BTCC0303 9 [GenerateDeepClone] cannot be used on a union. type=[NonPartial]"
+                "BTCC0301 6 [GenerateDeepClone] cannot be used on a union. type=[Data]",
+                "BTCC0301 9 [GenerateDeepClone] cannot be used on a union. type=[NonPartial]"
             ],
             diagnostics.Select(static x => Format(x)));
     }
@@ -3046,7 +3046,7 @@ public class DiagnosticTests
         // Assert
         Assert.Equal(
             [
-                "BTCC0103: Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Value], type=[T]",
+                "BTCC0107: Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[Value], type=[T]",
                 "BTCC0202: Property of a ref struct or pointer type cannot be compared, exclude it with [IgnoreEquality]. property=[Items], type=[System.Collections.Generic.IEnumerable<T>?]",
                 "BTCC0202: Property of a ref struct or pointer type cannot be compared, exclude it with [IgnoreEquality]. property=[Value], type=[T]",
                 "BTCC0502: Key type implements neither IComparable<T> nor IComparable, or is a ref struct, and cannot be compared. member=[Key], type=[T]"

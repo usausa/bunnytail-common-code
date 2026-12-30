@@ -37,14 +37,13 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor ToStringMemberNotWritable { get; } = new(
+    public static DiagnosticDescriptor ToStringFormatOnIgnored { get; } = new(
         id: "BTCC0103",
-        title: "Member of a ref struct or pointer type",
-        messageFormat: "Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[{0}], type=[{1}]",
+        title: "ToStringFormat on an ignored member",
+        messageFormat: "Member is excluded by [IgnoreToString]. member=[{0}]",
         category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        customTags: DiagnosticTags.NotSuppressible);
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 
     public static DiagnosticDescriptor InvalidPropertyValue { get; } = new(
         id: "BTCC0104",
@@ -54,16 +53,8 @@ internal static class Diagnostics
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
-    public static DiagnosticDescriptor ToStringFormatOnIgnored { get; } = new(
-        id: "BTCC0105",
-        title: "ToStringFormat on an ignored member",
-        messageFormat: "Member is excluded by [IgnoreToString]. member=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true);
-
     public static DiagnosticDescriptor ToStringMaskConflict { get; } = new(
-        id: "BTCC0106",
+        id: "BTCC0105",
         title: "Conflicting mask settings",
         messageFormat: "MaskChar is overridden by MaskPattern. member=[{0}]",
         category: "Usage",
@@ -71,12 +62,21 @@ internal static class Diagnostics
         isEnabledByDefault: true);
 
     public static DiagnosticDescriptor ToStringFormatNoEffect { get; } = new(
-        id: "BTCC0107",
+        id: "BTCC0106",
         title: "ToStringFormat has no effect",
         messageFormat: "[ToStringFormat] has no effective setting. member=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
+
+    public static DiagnosticDescriptor ToStringMemberNotWritable { get; } = new(
+        id: "BTCC0107",
+        title: "Member of a ref struct or pointer type",
+        messageFormat: "Member of a ref struct or pointer type cannot be written, exclude it with [IgnoreToString]. member=[{0}], type=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor ToStringFormatNotSupported { get; } = new(
         id: "BTCC0108",
@@ -125,8 +125,17 @@ internal static class Diagnostics
 
     // DeepClone (03xx)
 
-    public static DiagnosticDescriptor DeepCloneInvalidTypeDefinition { get; } = new(
+    public static DiagnosticDescriptor DeepCloneUnion { get; } = new(
         id: "BTCC0301",
+        title: "GenerateDeepClone on a union",
+        messageFormat: "[GenerateDeepClone] cannot be used on a union. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
+
+    public static DiagnosticDescriptor DeepCloneInvalidTypeDefinition { get; } = new(
+        id: "BTCC0302",
         title: "Invalid type for GenerateDeepClone",
         messageFormat: "[GenerateDeepClone] type and its containing types must be partial, and the type must not be file-local. type=[{0}]",
         category: "Usage",
@@ -135,18 +144,9 @@ internal static class Diagnostics
         customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor DeepCloneRefStruct { get; } = new(
-        id: "BTCC0302",
+        id: "BTCC0303",
         title: "GenerateDeepClone on a ref struct",
         messageFormat: "[GenerateDeepClone] cannot be used on a ref struct. type=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        customTags: DiagnosticTags.NotSuppressible);
-
-    public static DiagnosticDescriptor DeepCloneUnion { get; } = new(
-        id: "BTCC0303",
-        title: "GenerateDeepClone on a union",
-        messageFormat: "[GenerateDeepClone] cannot be used on a union. type=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
